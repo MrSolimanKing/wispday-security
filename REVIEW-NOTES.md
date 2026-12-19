@@ -1,0 +1,111 @@
+# Review notes
+
+Answers to questions that come up in reviews of this repository, by people and by AI
+tools. Each answer says where to check it in the code. If something here doesn't match
+the code, that's a bug in this file or in the app: please report it (see
+[SECURITY.md](SECURITY.md)).
+
+For the design itself, read [SPEC.md](SPEC.md) first.
+
+---
+
+### Why AES-128 and not AES-256?
+
+The master key is the 128-bit entropy of a 12-word BIP-39 phrase, and AES-128-GCM uses it
+directly. 128-bit keys are far beyond brute force, and 12 words are much easier for people
+to keep safe than 24, and losing the words, not the cipher, is the realistic risk. Formats
+that start from a password or a link secret (Locked Collections, Share as Link, the inbox)
+use AES-256-GCM. See the constants at the top of `middleware/EncryptionMiddleware.ts`.
+
+### The master key goes into AES without a KDF. Isn't that weak?
+
+No. A KDF slows down guessing of *human-chosen* secrets. The 12 words encode 128 bits from
+the system CSPRNG (`bip39.generateMnemonic(128)`), so there is nothing to slow down.
+WispDay doesn't use the BIP-39 "seed" (PBKDF2) step, which exists for wallet passphrases.
+Passwords, where a KDF does matter, get one: Argon2id or PBKDF2 (Locked Collections),
+PBKDF2 600,000 (share passwords), PBKDF2 310,000 (backups), PBKDF2 100,000 (App Lock).
+
+### Doesn't the server verifier allow offline guessing?
+
+The verifier is the fixed phrase `DIARY_VERIFICATION_v1` encrypted under the master key.
+Checking a guess means guessing a 128-bit random key, which is infeasible. It's there so
+the app can tell the user "those words are wrong" instead of showing unreadable entries.
+
+### The main database stays open when the app locks. Is that a leak?
+
+The open handle exposes no diary content: entry text in it is encrypted with the master
+key, which is zero-filled on lock. The search mirror, which does hold decrypted copies, is
+closed and its key evicted on lock (immediately in Maximum Security). See
+`hooks/useAppLockLifecycle.ts` and `database/SharedMirrorConnection.ts`.
+
+### `encryptFile()` doesn't delete the plaintext source. Can unencrypted files stay on disk?
+
+The callers own that, by design, because some sources must never be deleted (the user's
+Photos library is only read, never changed). The photo pipeline deletes its working copy
+in a `finally` block ("Never leave an unencrypted copy behind"); voice memos, drawings and
+recordings delete their temp file after encryption; videos, audio files and PDFs are
+streamed natively from the source into the WDC2 container. Short-lived decrypted copies
+made for sharing, saving to Photos or transcription are deleted right after use, and all
+temporary media files are deleted on sign-out.
+
+### Zero-filling one buffer doesn't remove every copy of the key.
+
+Correct, and documented in [SPEC.md](SPEC.md) under known limitations. Key buffers are
+zero-filled and every reference is dropped on lock, but JavaScript strings are immutable,
+so text copies (for example a base64 key handed to native code) remain until the runtime
+frees them. Reading another app's live memory on iOS requires a serious exploit; for
+people facing that level of attacker, the spec recommends Apple's Lockdown Mode.
+
+### `getRawKeyBase64()` returns the key. Where does it go?
+
+Every call site either checks *whether* a key is loaded, or hands the key to WispDay's own
+native code (the image decryptor and the book renderer), which uses it for one operation.
+It is never logged, sent over the network, stored or included in analytics or crash
+reports. Search the code for `getRawKeyBase64` to check.
+
+### Photos are encrypted with the whole file in memory.
+
+Yes, for compressed photos, drawings and voice memos, which are small. Large media
+(videos, audio files, PDFs) uses the WDC2 chunked container, encrypted and decrypted
+natively in 256 KB chunks without passing through JavaScript (`wdc2/`,
+`secure-media/videoEncryption.ts`, `secure-media/audioEncryption.ts`).
+
+### In Standard mode, can forensic tools read the keys of an unlocked phone?
+
+Yes, by design: Standard-mode keys are readable while the phone is unlocked, so the app
+opens without a prompt. Maximum Security exists for people who need more: there the keys
+can only be released by a Face ID match and are wiped from memory as soon as the app
+leaves the screen. See section 3 of [SPEC.md](SPEC.md).
+
+### What can the server see?
+
+Not entry content, media, places or keys, but some metadata: dates, mood number, weather,
+habit schedules and similar. The full list is section 4 of [SPEC.md](SPEC.md).
+
+### Guest mode text isn't end-to-end encrypted.
+
+Guests have no account, so nothing leaves the phone. Their entries are protected by the
+SQLCipher database and the device key; end-to-end protection starts at sign-up, when
+`migration/MigrateLocalDataToEncrypted.ts` re-encrypts everything with the master key.
+
+### `crypto-js` is in the dependencies. Isn't it deprecated?
+
+It is used in one place only: checking an old App Lock passcode hash (salted SHA-256) so it
+can be upgraded to PBKDF2 on the next unlock (`app-lock/passcodeUtils.ts`). All encryption
+uses `react-native-quick-crypto` (OpenSSL) and CryptoKit.
+
+### Face ID can be forced.
+
+Yes. No app can stop someone from holding the phone up to its owner's face. See the threat
+model in [SPEC.md](SPEC.md).
+
+### How do I know the App Store app is built from this code?
+
+You can't prove it byte for byte: iOS builds aren't reproducible. [VERIFY.md](VERIFY.md)
+shows how to check the real app's behaviour instead (test vectors, network capture, share
+links, Maximum Security), and the WDC2 reference must match the iOS code byte for byte.
+
+### Has WispDay been independently audited?
+
+Not yet. This repository, the spec, the vectors and these notes are meant to make one
+straightforward. Until then, good-faith reports are welcome: see [SECURITY.md](SECURITY.md).

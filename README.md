@@ -20,6 +20,7 @@ intentionally excluded — they are not needed to verify how data is protected.
 | [SPEC.md](SPEC.md) | The short security specification: keys, formats, Standard vs Maximum Security, exactly what the server can and can't see, threat model and limits |
 | [VERIFY.md](VERIFY.md) | How to check the real App Store app yourself: test vectors, network capture, share links, Maximum Security |
 | [`test-vectors/`](test-vectors/) | Real encrypted data with its keys, and `verify.mjs`, an independent checker with no dependencies |
+| [REVIEW-NOTES.md](REVIEW-NOTES.md) | Answers to questions that come up in reviews (AES-128, memory wiping, temp files, raw-key access, metadata…) |
 
 > **Scope of the published files:** these are the real security modules.
 > Where they call into excluded app code, the call is reduced to its signature
@@ -92,7 +93,7 @@ Three distinct keys, with different lifetimes and jobs:
 
 - **Master key** — per user, derived from the BIP-39 mnemonic. Encrypts diary
   content. Held in RAM only while unlocked; zero-filled from memory on
-  background/lock and removed from storage on logout.
+  background/lock and on logout.
 - **Device key** — per install, random. Encrypts the local SQLCipher databases
   and the MMKV store at rest. Available at boot, before any user unlock, so the
   app can start; it is not tied to a user account.

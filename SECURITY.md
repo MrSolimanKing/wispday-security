@@ -4,6 +4,8 @@ WispDay is an end-to-end encrypted journal. This repository publishes its
 client-side security layer so its claims can be checked. If you find a problem,
 thank you — please tell us privately first.
 
+Before reporting, [REVIEW-NOTES.md](REVIEW-NOTES.md) answers the questions reviews raise most often.
+
 ## Reporting a vulnerability
 
 Email **[contact@wispday.com](mailto:contact@wispday.com)** with:

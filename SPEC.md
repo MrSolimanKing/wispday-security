@@ -70,9 +70,9 @@ dropped; the lock screen replaces the app and open sheets close; the search mirr
 and its key evicted from SQLCipher; sync stops; decrypted-text caches are cleared. The main
 database stays open, but its content is encrypted with the wiped master key.
 
-**On sign-out:** the master key and recovery words are deleted from the Keychain, and the local databases, caches and
-decrypted files are deleted. **On reinstall:** iOS keeps Keychain items after an app is
-deleted, so WispDay detects a reinstall and deletes every stale key before anything opens
+**On sign-out:** the local databases, caches and decrypted files are deleted.
+
+**On reinstall:** iOS keeps Keychain items after an app is deleted, so WispDay detects a reinstall and deletes every stale key before anything opens
 (`utils/FreshInstallGuard.ts`).
 
 ---
