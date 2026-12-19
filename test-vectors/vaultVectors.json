@@ -1,0 +1,25 @@
+{
+  "_about": "WispDay vault formats (entry text, server verifier, per-file DEK envelope, single-blob media). Generated with Node crypto from SPEC.md; uses the public BIP-39 test phrase, never a real key.",
+  "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+  "masterKeyHex": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+  "text": {
+    "plaintext": "Dear diary — today I finally told her. 🌙",
+    "bundle": "ERERERERERERERER:18AjT4CQ6y3vpKKsQJwQ6A==:zZRHir+PheNgomelmj+SQg90XuvlYuFjTm0Qwj7hpBfuxlue49M6rgCicEds"
+  },
+  "verifier": {
+    "plaintext": "DIARY_VERIFICATION_v1",
+    "bundle": "IiIiIiIiIiIiIiIi:9jS+8Tpd5FujOKfX8+bsvA==:++OsfOcOCttHpg8NNBBXxhnFxl6T"
+  },
+  "mediaEnvelope": {
+    "dekHex": "000102030405060708090a0b0c0d0e0f",
+    "encrypted_dek": "a2edae49b19775096d3b22b1b0102e4d",
+    "dek_iv": "333333333333333333333333",
+    "dek_tag": "3820469527278dce209750ee055619f5"
+  },
+  "mediaFile": {
+    "plaintext": "FAKE-JPEG-BYTES: a photo would be here",
+    "iv": "444444444444444444444444",
+    "tag": "fe2691f79c581c7333d289165d5a0b96",
+    "fileBase64": "tSF3p37OijHnlCRm7BU+9suchuoAbTpipMoAPdT4ZePNka5ED58="
+  }
+}

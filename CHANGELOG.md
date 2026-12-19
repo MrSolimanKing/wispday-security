@@ -3,6 +3,27 @@
 Security-relevant changes to the published WispDay security layer.
 Each entry names the WispDay iOS version that contains it.
 
+## v1.5.0 — December 2026
+
+Published with WispDay 1.5.0 (iOS). Repository versions now match the app.
+
+- **Maximum Security:** one Face ID–bound Keychain item for all keys (no
+  passcode fallback, one prompt per unlock); immediate key wipe on background
+  before any other code runs; runtime shield (screen recording/mirroring,
+  third-party keyboards, app switcher, clipboard, screenshots).
+- **New, published:** Locked Collections (`locked-collections/`), Share as
+  Link (`share-links/`), the Siri / Share sealed inbox (`crypto/`,
+  `share-inbox/`), optional iCloud Keychain backup (`security/`), audio file
+  encryption, Standard-mode fast database keys (`database/fastDbKeys.ts`).
+- **Updated to the shipping code:** `EncryptionMiddleware.ts`,
+  `useAppLockLifecycle.ts`, `SecurityLockScreen.tsx`, `SharedMirrorConnection.ts`,
+  `wipeLocalData.ts`, `MigrateLocalDataToEncrypted.ts`, `FreshInstallGuard.ts`,
+  `locationCodec.ts`, `videoEncryption.ts`, `backup/format.ts`.
+- **Verification:** `SPEC.md`, `VERIFY.md`, `test-vectors/` with an
+  independent checker, and the WDC2 format with its reference implementation.
+- **Removed from the app in 1.4.0:** Cloud Intelligence. Its code moved to
+  `archive/cloud-intelligence-removed/`.
+
 ## v1.0.1 — November 2026
 
 ### Security advisory: Maximum Security kept a readable copy of the recovery phrase

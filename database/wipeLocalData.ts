@@ -25,6 +25,7 @@ import { powerSync } from './AppDatabase';
 import { mirrorDb } from './MirrorDatabase';
 import { closeSharedMirrorDbAsync, isSharedMirrorOpen, waitForSharedQueue } from './SharedMirrorConnection';
 import { logStartup } from '../utils/startupTimings';
+import { deleteFastKeys } from './fastDbKeys';
 
 const wipeState = createMMKV({ id: 'wipe_state' });
 const PENDING = 'pending_local_wipe';
@@ -62,6 +63,27 @@ function clearStores() {
   try { createMMKV({ id: 'upload-queue-storage' }).clearAll(); } catch {}
   try { createMMKV({ id: 'sync_state' }).remove('has_ever_synced'); } catch {}
   try { createMMKV({ id: 'db_settings' }).remove('heal_null_media_uris_last_run'); } catch {}
+  // Clear all account-scoped locked-collection & feed caches so a new account on this phone never inherits them.
+  try {
+    const colPrefs = createMMKV({ id: 'wispday-collection-prefs' });
+    const exactKeys = [
+      'locked_wraps_cache_v1',
+      'locked_conversion_jobs_v1',
+      'locked_media_keys_v1',
+      'hidden_collection_ids_v1',
+      'hide_from_main_feed_v1',
+      'locked_ids_v1',
+      'locked_meta_v1',
+      'collection_pin_failed_v1',
+      'collection_pin_lockout_v1',
+    ];
+    for (const k of exactKeys) colPrefs.remove(k);
+    for (const k of colPrefs.getAllKeys()) {
+      if (k.startsWith('locked_wraps_cache_v2:')) colPrefs.remove(k);
+    }
+  } catch {}
+  try { require('../journals/collectionLockStore').clearCollectionLockOnSignOut(); } catch {}
+  try { require('../journals/lockedBootstrap').stopLockedCollections(); } catch {}
   try {
     const main = createMMKV();
     for (const k of DEFAULT_STORE_KEYS) main.remove(k);
@@ -84,6 +106,9 @@ async function clearVectors() {
 export async function wipeLocalUserData(): Promise<boolean> {
   wipeState.set(PENDING, true);
   let complete = true;
+  // 1.5.0: the fast database keys belong to these files (the mirror is deleted and re-created with
+  // a new salt): drop them; they are re-derived later in Standard mode. Never the real keys.
+  try { await deleteFastKeys(); } catch {}
 
   // 1. Nothing writes the mirror any more; let a running fill finish.
   try { mirrorDb.suspend(); } catch {}
@@ -126,6 +151,7 @@ export async function wipeLocalUserData(): Promise<boolean> {
 export async function finishPendingWipe(): Promise<void> {
   if (!wipeState.getBoolean(PENDING)) return;
   const t0 = Date.now();
+  try { await deleteFastKeys(); } catch {}
   try { if (powerSync) await powerSync.disconnectAndClear(); } catch (e) { console.warn('[Wipe] pending PowerSync clear failed', e); return; }
   if (isSharedMirrorOpen()) {
     // Already open (e.g. reopened after unlock): empty it, then close it so the files can go.

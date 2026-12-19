@@ -32,10 +32,10 @@ export const MANIFEST_PATH = 'manifest.json';
 export const SEALED_SUFFIX = '.wdb';
 export const ENTRIES_PER_CHUNK = 500;
 
-export type BackupMediaKind = 'image' | 'voice' | 'video' | 'document';
+export type BackupMediaKind = 'image' | 'voice' | 'video' | 'document' | 'audio' | 'file';
 
-export const MEDIA_FOLDER: Record<BackupMediaKind, string> = { image: 'photos', voice: 'voice', video: 'videos', document: 'documents' };
-export const MEDIA_EXT: Record<BackupMediaKind, string> = { image: '.jpg', voice: '.m4a', video: '.mp4', document: '.pdf' };
+export const MEDIA_FOLDER: Record<BackupMediaKind, string> = { image: 'photos', voice: 'voice', video: 'videos', document: 'documents', audio: 'audio', file: 'files' };
+export const MEDIA_EXT: Record<BackupMediaKind, string> = { image: '.jpg', voice: '.m4a', video: '.mp4', document: '.pdf', audio: '.m4a', file: '.bin' };
 
 export interface BackupEncryption {
   method: 'aes-256-gcm';
@@ -53,10 +53,23 @@ export interface BackupManifest {
   createdAt: string;
   app: { name: 'WispDay'; version?: string };
   encryption: BackupEncryption | null;
-  counts: { entries: number; photos: number; voice: number; videos: number; documents?: number; missingMedia: number; collections: number };
+  counts: {
+    entries: number;
+    photos: number;
+    voice: number;
+    videos: number;
+    documents?: number;
+    files?: number;
+    replies?: number;
+    habits?: number;
+    habitLogs?: number;
+    goals?: number;
+    missingMedia: number;
+    collections: number;
+  };
   firstDate: string | null;
   lastDate: string | null;
-  files: { collections: string; entries: string[] };
+  files: { collections: string; entries: string[]; habits?: string; goals?: string };
 }
 
 export interface BackupCollection {
@@ -66,6 +79,14 @@ export interface BackupCollection {
   icon?: string;
   color?: string;
   order?: number;
+}
+
+export interface BackupDrawingRef {
+  id: string;
+  format: string;
+  /** Path inside the zip (drawings/<id>.bin(.wdb)), or null if unavailable. */
+  file: string | null;
+  missingReason?: string;
 }
 
 export interface BackupMedia {
@@ -80,10 +101,32 @@ export interface BackupMedia {
   createdAt?: string;
   /** PDFs. */
   pageCount?: number;
+  /** File attachments (type: 'file'): decrypted original display name, extension, and size. */
+  fileName?: string;
+  fileExt?: string;
+  size?: number;
+  /** Editable drawings (type: 'image' with companion PencilKit stroke file). */
+  isPainting?: boolean;
+  drawing?: BackupDrawingRef;
   /** 'wdc2': `file` is the app's encrypted file; `key` (password backups only) opens it. */
   encFormat?: 'wdc2';
   /** Raw key (base64) of a .wdc2 file. Only ever inside a SEALED entries file. */
   key?: string;
+  /** Where it shows in the text (src/inlineMedia): after the text's N-th line; absent = gallery. */
+  placedAfter?: number;
+}
+
+/** A place added to an entry like a photo (a map card, src/inlineMedia/placeMedia.ts). Readable only inside the backup. */
+export interface BackupPlace {
+  id: string;
+  location: Record<string, any>;
+  placedAfter?: number;
+}
+
+export interface BackupReply {
+  id: string;
+  content: string;
+  timestamp: string;
 }
 
 export interface BackupEntry {
@@ -102,14 +145,113 @@ export interface BackupEntry {
   fontColor?: string;
   collections: string[]; // BackupCollection ids
   media: BackupMedia[];
+  /** Places added to the entry (map cards), several allowed. Older apps ignore this. */
+  places?: BackupPlace[];
+  replies?: BackupReply[];
+}
+
+export interface BackupHabit {
+  id: string;
+  title: string;
+  description?: string;
+  emoji?: string | null;
+  color?: string | null;
+  category?: string | null;
+  goal_type?: string | null;
+  target_value?: number | null;
+  target_unit?: string | null;
+  completion_method?: string | null;
+  current_streak?: number | null;
+  best_streak?: number | null;
+  frequency_type?: string | null;
+  frequency_days?: string | null;
+  frequency_count?: number | null;
+  reminder_enabled?: number | null;
+  reminder_times?: string | null;
+  start_date?: string | null;
+  status?: string | null;
+  notes?: string | null;
+  quick_increments?: string | null;
+  pinned?: number | null;
+  pinned_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface BackupHabitLog {
+  id: string;
+  habit_id: string;
+  date: string;
+  completed?: number | null;
+  value_achieved?: number | null;
+  completed_at?: string | null;
+  snapshot?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface BackupHabitsFile {
+  habits: BackupHabit[];
+  logs: BackupHabitLog[];
+}
+
+export interface BackupGoal {
+  id: string;
+  title: string;
+  description?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  category?: string | null;
+  tags?: string | null;
+  priority?: string | null;
+  status?: string | null;
+  pause_reason?: string | null;
+  has_deadline?: number | null;
+  deadline?: string | null;
+  deadline_extended_count?: number | null;
+  is_overdue?: number | null;
+  finished_at?: string | null;
+  progress_percent?: number | null;
+  progress_type?: string | null;
+  /** JSON array of milestones with decrypted `title` fields. */
+  milestones?: any[];
+  why_statement?: string | null;
+  success_criteria?: string | null;
+  obstacles?: string | null;
+  resources?: string | null;
+  automatic_reminders_enabled?: number | null;
+  midpoint_reminder_sent?: number | null;
+  final_push_reminder_sent?: number | null;
+  manual_reminders?: string | null;
+  energy_level?: string | null;
+  blockers?: string | null;
+  linked_entry_ids?: string | null;
+  linked_habit_ids?: string | null;
+  parent_goal_id?: string | null;
+  sub_goal_ids?: string | null;
+  depends_on_goal_ids?: string | null;
+  is_reactivation?: number | null;
+  original_goal_id?: string | null;
+  snapshot_history?: string | null;
+  completion_reflection?: string | null;
+  difficulty_rating?: number | null;
+  lessons_learned?: string | null;
+  is_template?: number | null;
+  template_source_id?: string | null;
+  estimated_duration?: number | null;
+  actual_duration?: number | null;
 }
 
 export const mediaPath = (kind: BackupMediaKind, id: string, sealed: boolean) =>
   `${MEDIA_FOLDER[kind]}/${id}${MEDIA_EXT[kind]}${sealed ? SEALED_SUFFIX : ''}`;
-/** Videos / PDFs: plain file with its real extension, or the app's encrypted .wdc2 file. */
+export const drawingPath = (id: string, sealed: boolean) =>
+  `drawings/${id}.bin${sealed ? SEALED_SUFFIX : ''}`;
+/** Videos / PDFs / files: plain file with its real extension, or the app's encrypted .wdc2 file. */
 export const fileMediaPath = (kind: BackupMediaKind, id: string, ext: string) => `${MEDIA_FOLDER[kind]}/${id}${ext}`;
 export const entriesChunkPath = (i: number, sealed: boolean) => `entries/${String(i).padStart(3, '0')}.json${sealed ? SEALED_SUFFIX : ''}`;
 export const collectionsPath = (sealed: boolean) => `collections.json${sealed ? SEALED_SUFFIX : ''}`;
+export const habitsPath = (sealed: boolean) => `habits.json${sealed ? SEALED_SUFFIX : ''}`;
+export const goalsPath = (sealed: boolean) => `goals.json${sealed ? SEALED_SUFFIX : ''}`;
 
 export const isBackupManifest = (x: any): x is BackupManifest =>
   !!x && x.format === BACKUP_FORMAT && typeof x.formatVersion === 'number' && Array.isArray(x.files?.entries);

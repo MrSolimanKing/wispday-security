@@ -10,6 +10,7 @@ import { generateUUID } from '../utils/itemUtils';
 import { recordEvent } from '../api/analytics';
 import { useAuth } from '../providers/AuthProvider';
 import { createMMKV } from 'react-native-mmkv';
+import { TrueSheet } from '@lodev09/react-native-true-sheet';
 
 const STANDARD_GRACE_MS = 20_000; // tune
 // const STANDARD_GRACE_MS = 10_000; // tune
@@ -133,6 +134,17 @@ export async function waitForLockTeardown(timeoutMs = 5000): Promise<void> {
   if (timer) clearTimeout(timer);
 }
 
+/**
+ * Closes every open TrueSheet, instantly. A sheet is its own native layer above the app, so the
+ * lock screen swap doesn't remove it – it would stay on top of the lock screen (showing entry
+ * content) and be left without its screen after unlock. UI only: called after the keys are wiped.
+ */
+export function closeAllSheetsForLock(): void {
+  try {
+    TrueSheet.dismissAll(false)?.catch?.(() => {});
+  } catch {}
+}
+
 // shared close routine
 async function closeAndWipe(setIsDbReady: (v:boolean)=>void, setIsAppLocked: (v:boolean)=>void, lockUi: boolean) {
   // 1. WIPE KEYS FIRST — synchronous, microseconds, cannot be interrupted by suspension.
@@ -148,6 +160,7 @@ async function closeAndWipe(setIsDbReady: (v:boolean)=>void, setIsAppLocked: (v:
   if (lockUi) {
     setIsDbReady(false);
     setIsAppLocked(true);
+    closeAllSheetsForLock();
   } 
 
   // 3. Best-effort DB teardown. If iOS suspends mid-way, keys are ALREADY gone (step 1);
@@ -278,6 +291,7 @@ export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
             if (!encryptionService.ready) {
             setIsDbReady(false);
             setIsAppLocked(true);
+            closeAllSheetsForLock();
             }
             return;
         }

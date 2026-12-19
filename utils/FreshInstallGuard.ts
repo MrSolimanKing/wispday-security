@@ -1,10 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 import { createMMKV } from 'react-native-mmkv';
-import RNFS from 'react-native-fs';
+import fs, { Paths } from 'react-native-nitro-file-system';
 import { Platform } from 'react-native';
 import QuickCrypto from 'react-native-quick-crypto';
 import { getDbSuffix } from '../database/AppDatabase';
 import { ALL_KEY_STORAGE_SLOTS } from '../middleware/EncryptionMiddleware';
+import { launchKeychainValue } from '../startup/launchKeychain';
 
 const guardStorage = createMMKV({ id: 'install_guard' });
 
@@ -27,7 +28,16 @@ const KEYCHAIN_KEYS_TO_WIPE = [
   'app_install_keychain_token_v1',
 ];
 
-type GuardResult = 'first_install' | 'reinstall' | 'tampered_mmkv' | 'tampered_both' | 'ok';
+export type GuardResult = 'first_install' | 'reinstall' | 'tampered_mmkv' | 'tampered_both' | 'ok';
+
+/** Fast synchronous check used to decide whether Standard-mode Keychain reads can overlap the guard. */
+export function hasFreshInstallMmkvToken(): boolean {
+  try {
+    return !!guardStorage.getString(MMKV_TOKEN_KEY);
+  } catch {
+    return false;
+  }
+}
 
 function generateToken(): string {
   return QuickCrypto.randomBytes(32).toString('hex');
@@ -38,9 +48,9 @@ async function dbExists(): Promise<boolean> {
     const suffix = getDbSuffix();
     const dbName = `diary${suffix}.db`;
     const path = Platform.OS === 'ios'
-      ? `${RNFS.LibraryDirectoryPath}/LocalDatabase/${dbName}`
-      : `${RNFS.DocumentDirectoryPath.replace('/files', '/databases')}/${dbName}`;
-    return await RNFS.exists(path);
+      ? `${Paths.library}/LocalDatabase/${dbName}`
+      : `${Paths.document.replace('/files', '/databases')}/${dbName}`;
+    return fs.existsSync(path);
   } catch { 
     return false;
   }
@@ -48,7 +58,9 @@ async function dbExists(): Promise<boolean> {
 
 async function evaluate(): Promise<GuardResult> {
   const mmkvToken     = guardStorage.getString(MMKV_TOKEN_KEY) ?? null;
-  const keychainToken = await SecureStore.getItemAsync(KEYCHAIN_TOKEN_KEY).catch(() => null);
+  // 1.5.0: iOS read the token natively at launch; not found there → read it as before.
+  const keychainToken = (await launchKeychainValue(KEYCHAIN_TOKEN_KEY))
+    ?? await SecureStore.getItemAsync(KEYCHAIN_TOKEN_KEY).catch(() => null);
 
   // Both missing → clean first install
   if (!mmkvToken && !keychainToken) return 'first_install';
@@ -88,25 +100,25 @@ async function wipeKeychain(): Promise<void> {
   );
 }
 
-export async function runFreshInstallGuard(): Promise<void> {
+export async function runFreshInstallGuard(): Promise<GuardResult | 'error'> {
   try {
     const result = await evaluate();
     console.log(`🔐 [InstallGuard] Status: ${result}`);
 
     switch (result) {
       case 'ok':
-        return;
+        return result;
 
       case 'first_install':
         await writeTokens();
-        return;
+        return result;
 
       case 'reinstall':
         // Ghost keys from previous install — wipe and start clean
         console.warn('🔄 [InstallGuard] Reinstall detected — purging stale keys');
         await wipeKeychain();
         await writeTokens();
-        return;
+        return result;
 
       case 'tampered_mmkv':
         // DB exists, Keychain token is the truth — just resync MMKV to match
@@ -119,16 +131,17 @@ export async function runFreshInstallGuard(): Promise<void> {
         } else {
           await writeTokens(); // fallback: write fresh pair
         }
-        return;
+        return result;
 
       case 'tampered_both':
         // No DB, both tokens wrong — treat as dirty reinstall
         console.warn('⚠️ [InstallGuard] Both tokens invalid, no DB — purging');
         await wipeKeychain();
         await writeTokens();
-        return;
+        return result;
     }
   } catch (error) {
     console.warn('⚠️ [InstallGuard] Failed (non-fatal):', error);
+    return 'error';
   }
 }

@@ -21,6 +21,8 @@ import { mirrorDb } from './MirrorDatabase';
 import { habitMirrorDb } from '../mirrors-database/habits/HabitMirrorDatabase';
 import { goalMirrorDb } from '../mirrors-database/goals/GoalMirrorDatabase';
 import { BackgroundItemProcessor } from '../processors/BackgroundItemProcessor';
+import { chooseOpenKey, deleteFastKeys } from './fastDbKeys';
+import { noteBenchFlags } from '../utils/startupBenchmark';
 
 let sharedDb: DB | null = null;
 let initPromise: Promise<DB> | null = null;
@@ -68,7 +70,28 @@ export async function getSharedMirrorDb(): Promise<DB> {
 
       const dbName = `mirror_decrypted${getDbSuffix()}.db`;
       markWork('mirror database opening');
-      sharedDb = open({ name: dbName, location: 'default', encryptionKey: mirrorKey });
+      // 1.5.0 fast open (Standard mode, iOS): the stored, already-derived key when a throw-away
+      // connection proves it on the real file; otherwise the passphrase as always (fastDbKeys.ts).
+      const choice = await chooseOpenKey({
+        db: 'mirror', name: dbName, location: 'default', passphrase: mirrorKey,
+        standardMode: !encryptionService.isBiometricProtectionEnabled(),
+      });
+      let mode = choice.mode;
+      let db = open({ name: dbName, location: 'default', encryptionKey: choice.key });
+      if (choice.mode === 'raw') {
+        // Checked on this very connection before anyone gets it; any failure → classic open.
+        try {
+          await db.execute('SELECT count(*) AS n FROM sqlite_master');
+        } catch (e) {
+          console.warn('[SharedMirrorConnection] fast key open failed – reopening with the passphrase', e);
+          try { db.close(); } catch (_) {}
+          try { await deleteFastKeys(); } catch (_) {}
+          db = open({ name: dbName, location: 'default', encryptionKey: mirrorKey });
+          mode = 'raw-fallback';
+        }
+      }
+      noteBenchFlags({ mirrorKey: mode });
+      sharedDb = db;
       console.log('✅ [SharedMirrorConnection] Opened with independent key:', dbName);
       return sharedDb;
     } catch (e) {

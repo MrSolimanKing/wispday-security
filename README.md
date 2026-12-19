@@ -13,22 +13,31 @@ decrypt data, gate access, and tear down key material are included. The UI,
 sync engine, subscription logic, media pipeline, and other product code are
 intentionally excluded — they are not needed to verify how data is protected.
 
+**Start here**
+
+| | |
+| --- | --- |
+| [SPEC.md](SPEC.md) | The short security specification: keys, formats, Standard vs Maximum Security, exactly what the server can and can't see, threat model and limits |
+| [VERIFY.md](VERIFY.md) | How to check the real App Store app yourself: test vectors, network capture, share links, Maximum Security |
+| [`test-vectors/`](test-vectors/) | Real encrypted data with its keys, and `verify.mjs`, an independent checker with no dependencies |
+
 > **Scope of the published files:** these are the real security modules.
 > Where they call into excluded app code, the call is reduced to its signature
 > and marked `// [app boundary]`. Several files (`AuthProvider.tsx`,
 > `ItemsContext.tsx`, `Router.tsx`, `AppDatabase.ts`,
 > `MirrorDatabase.excerpt.ts`) are focused **excerpts** of larger app files,
-> trimmed to the security-relevant flow. `EncryptionMiddleware.ts` — the
-> cryptographic core — is published in full.
+> trimmed to the security-relevant flow; they show the flow, not the current
+> file line for line. Every other file is published in full, as it ships,
+> including `EncryptionMiddleware.ts`, the cryptographic core.
 >
-> **Matches:** WispDay 1.0.1 (iOS), November 2026. See
-> [Security updates](#security-updates-november-2026) for what changed since
-> the first publication in June 2026.
+> **Matches:** WispDay 1.5.0 (iOS), December 2026. See
+> [Security updates](#security-updates) for what changed in each release.
 >
 > **Not published:** the native (Swift) media code — the image decryptor, the
-> chunked video format and player, and the PDF/book renderer. It uses the same
-> AES-GCM keys and per-file DEKs described here; its implementation is kept
-> private for now. See [Native code](#native-code-not-published).
+> chunked video reader and player, and the PDF/book renderer. It uses the same
+> AES-GCM keys and per-file DEKs described here. The chunked format itself is
+> published with an executable reference in [`wdc2/`](wdc2/). See
+> [Native code](#native-code-not-published).
 
 ---
 
@@ -57,7 +66,13 @@ code alone.
 | Media files | AES-128-GCM, per-file random data-encryption key (DEK) |
 | DEK wrapping | Each file's DEK is wrapped with the master key (AES-128-GCM) |
 | Master key | The 128-bit entropy of a BIP-39 12-word mnemonic |
-| Identity key pair | X25519, deterministically derived from the mnemonic via SHA-256 domain separation |
+| Identity key pair | X25519, derived from the master key with HKDF-SHA256 (`wispday-identity-x25519-v1`); never stored |
+| Videos, audio files, PDFs | WDC2 chunked AES-GCM container (256 KB chunks, per-chunk nonce, header as AAD) — see `wdc2/` |
+| Voice transcripts | AES-128-GCM with the voice memo's own DEK (`WVT1:`) |
+| Locked Collections | AES-256-GCM with a per-generation collection key; KEK from Argon2id (64 MiB, t=3) or PBKDF2-SHA256 600k + the account key (`WLC1`) |
+| Share as Link | HKDF from a 256-bit link secret (+ optional PBKDF2-SHA256 600k password) → AES-256-GCM per file (`WDS1`) |
+| Siri / Share to WispDay inbox | Sealed box: X25519 + HKDF-SHA256 → AES-256-GCM; write-only |
+| Optional iCloud Keychain backup | The 12 words in Apple's end-to-end encrypted iCloud Keychain; off by default, never in Maximum Security |
 | Local databases at rest | SQLCipher (`op-sqlite` with `sqlcipher: true`) |
 | Search mirror (decrypted copy for search) | SQLCipher under its own random 256-bit key |
 | Encrypted KV store | MMKV with an encryption key |
@@ -100,7 +115,7 @@ back.
 Keystore). There are two user-facing modes, selected by a single setting:
 
 - **Standard (default).** Keys are readable while the device is unlocked. On
-  background, keys are wiped from RAM after a short grace period, and the app
+  background, keys are wiped from RAM after 20 seconds, and the app
   silently re-unlocks on return if still valid.
 - **Max Security.** The device + master + secondary keys are bundled behind a
   Face ID / Touch ID requirement, and the wipe + lock happen **immediately** on
@@ -134,14 +149,29 @@ code but is not a separately user-selectable mode.
 | `migration/MigrateLocalDataToEncrypted.ts` | Guest → account: re-encrypts guest entries with the user's master key and re-wraps every media DEK (in entries and in the upload queue), in one database transaction. |
 | `location/locationCodec.ts` | The only reader/writer of an entry's location: ciphertext for accounts, plain JSON for guests until sign-up; never writes an error marker back. |
 | `utils/FreshInstallGuard.ts` | Detects a reinstall (iOS keeps Keychain items after an app is deleted) by comparing a token in the app sandbox with one in the Keychain, and wipes every stale key slot before anything opens. |
-| `cloud-intelligence/CloudIntelligenceBoundary.excerpt.ts` | The optional Cloud Intelligence feature: the on/off switch, decrypt → sanitize → send, and exactly what a request contains. (Excerpt.) |
-| `cloud-intelligence/UniversalSanitizer.ts` | Removes structured personal data (emails, phone numbers, cards, IBANs, IDs, coordinates, dates, long numbers…) from text before it is sent. |
-| `cloud-intelligence/AIEntityProcessor.ts` | Prepares entries for the people/places insight feature: sanitizes the text and sends only it, the mood word, the date and the item id. Prompts live on the server. |
+| `database/fastDbKeys.ts` | Standard mode only: opens the local databases with SQLCipher's already-derived key to skip key stretching on a random key. Never created, stored or read in Maximum Security. |
+| `locked-collections/lockedCrypto.ts` | Locked Collections encryption: KEK derivation (Argon2id / PBKDF2 + account key), wrapped collection keys and the `WLC1` field format. |
+| `locked-collections/lockedKeyService.ts` | Password and Face ID modes, unlocking, Change Password; unwrapped keys live in RAM only while unlocked. |
+| `locked-collections/lockedKeyring.ts` | Crash-safe handling of the wrapped key copies across collections. |
+| `locked-collections/lockedBiometricStore.ts` | Optional per-device Face ID for password-locked collections (never offered in Maximum Security). |
+| `locked-collections/lockedAutoLock.ts` | Auto-lock timing for unlocked collections. |
+| `locked-collections/lockedEntryOverlay.ts` | Decrypts a locked entry for display only: never written to disk, the mirror or the search index. |
+| `share-links/shareCrypto.ts` | Share as Link encryption (`WDS1`); the web viewer implements the same in the browser. |
+| `crypto/sealedBox.ts` | Sealed box (X25519 + HKDF + AES-256-GCM) used by the write-only Siri / Share inbox. |
+| `share-inbox/inboxKeys.ts` | Derives the inbox key pair from the master key (or device key for guests); never stored. |
+| `security/icloudKeyBackup.ts` | Optional iCloud Keychain backup of the 12 words: verified read-back, checked against the verifier, removed before Maximum Security. |
+| `security/secureClipboard.ts` | Recovery words and codes are copied as local-only clipboard items that expire. |
+| `security/MaxSecurityShieldHost.tsx` | Maximum Security shield: hides the diary during screen recording or mirroring, blocks third-party keyboards, opaque app-switcher cover, screenshot warning. |
+| `secure-media/audioEncryption.ts` | Audio files: fresh DEK, streamed into WDC2 natively, never through JavaScript memory. |
+| `wdc2/WDC2-FORMAT.md`, `wdc2/wdc2.py` | The chunked container used for videos, audio and PDFs, and its executable reference with a known-answer test. |
+| `test-vectors/` | Vault, share-link and inbox vectors, and `verify.mjs` (see [VERIFY.md](VERIFY.md)). |
+| `archive/cloud-intelligence-removed/` | The Cloud Intelligence code as it was before the feature was removed in 1.4.0. Kept for the record; not in the app. |
 | `secure-media/mediaFormat.ts` | Tells the two media formats apart: single-blob AES-GCM (photos, voice) and the chunked container (videos, PDFs). |
 | `secure-media/videoEncryption.ts` | Video encryption, JS side: fresh 16-byte DEK, wrapped by the master/guest key, zeroed after handing it to native; the video never passes through JS memory. |
 | `secure-media/documentEncryption.ts` | PDF encryption, JS side: same DEK envelope as videos; refuses to encrypt if no key is available to wrap the DEK. |
 | `secure-media/useMediaDecryptionKey.ts` | Unwraps a video/PDF DEK for the native player and re-checks on every key change, so locking the app tears playback down. |
 | `SECURITY.md` | How to report a vulnerability privately. |
+| `SPEC.md`, `VERIFY.md` | The security specification, and how to verify the real app. |
 | `backup/format.ts` | The backup .zip layout — which parts are sealed with the password and which (a small manifest) are not. |
 | `package.json` | Reference subset of the app's dependencies (the security-relevant ones, exact versions). Not a buildable project. |
 
@@ -253,28 +283,13 @@ protection; personal-key (end-to-end) protection starts with an account.
 
 ---
 
-## Cloud Intelligence (optional)
+## Cloud Intelligence (removed)
 
-Cloud Intelligence finds moods, categories (people, places, emotions…), goals
-and insights in entries. It is the one feature where entry text leaves the
-device, so it is published in `cloud-intelligence/`:
-
-- **A setting, on by default.** It can be turned off in onboarding and in
-  Settings → Security. With it off, no AI tasks are created and no entry text
-  is sent for analysis.
-- **Decrypted on the device, then sanitized.** If the key isn't available the
-  task waits; ciphertext is never sent. `UniversalSanitizer.ts` then removes
-  structured personal data: emails, URLs, IP addresses, IBANs, card numbers,
-  money amounts, phone numbers, national ID and passport numbers, coordinates,
-  dates and (aggressive mode) any number of 6+ digits.
-- **Names are not removed.** The people and places features need them.
-- **What is sent:** the sanitized text, the type of analysis, an item id and
-  the device id, to the WispDay server, which relays it to an AI provider for
-  processing. Never the encryption key, the recovery phrase or the account
-  email.
-
-So with Cloud Intelligence on, the end-to-end guarantee covers storage and
-sync, while sanitized entry text is processed to power these features.
+WispDay has no AI features. The optional Cloud Intelligence feature, the one
+place where sanitized entry text used to leave the device, was removed in
+version 1.4.0 (December 2026), and the server refuses AI requests from every
+app version. Its code is kept for the record in
+[`archive/cloud-intelligence-removed/`](archive/cloud-intelligence-removed/).
 
 ---
 
@@ -291,7 +306,7 @@ they stay encrypted files. The schema is in `database/MirrorDatabase.excerpt.ts`
   (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`). **Maximum Security:** it is inside the
   Face ID–protected bundle with the other keys.
 - **On lock** the mirror is closed and its key dropped from memory —
-  immediately in Maximum Security, after a short grace period in Standard mode.
+  immediately in Maximum Security, after 20 seconds in Standard mode.
   **On sign-out** its files are deleted (`database/wipeLocalData.ts`).
 - **It never syncs** and can always be rebuilt from the encrypted main database.
 - **Habits and goals** have their own mirror tables, handled the same way:
@@ -305,10 +320,32 @@ Maximum Security exists for.
 
 ---
 
-## Security updates (November 2026)
+## Security updates
 
 Full details, including a security advisory for Maximum Security, are in
 [CHANGELOG.md](CHANGELOG.md).
+
+### December 2026 (1.5.0)
+
+- **Maximum Security: Face ID releases the key itself.** All keys sit in one
+  Keychain item readable only after a Face ID match, with no passcode
+  fallback, read once per unlock so there is a single prompt. A cancelled
+  Face ID (key still there) and a key iOS erased after an enrollment change
+  are handled as different cases, so neither leads to data loss.
+- **Instant wipe on background** in Maximum Security, before any other code
+  runs (`hooks/useAppLockLifecycle.ts`), plus the runtime shield
+  (`security/MaxSecurityShieldHost.tsx`).
+- **Locked Collections** with real per-collection encryption (`locked-collections/`).
+- **Share as Link**, end-to-end encrypted (`share-links/`).
+- **Siri and Share to WispDay** save into a write-only sealed inbox (`crypto/`, `share-inbox/`).
+- **Optional iCloud Keychain backup** of the 12 words, off by default and never
+  available in Maximum Security (`security/icloudKeyBackup.ts`).
+- **Voice memos and audio files** encrypted with their own DEK; transcripts too.
+- **Published:** [SPEC.md](SPEC.md), [VERIFY.md](VERIFY.md), test vectors with
+  an independent checker, and the WDC2 format with its reference implementation.
+- **Removed:** Cloud Intelligence (in 1.4.0).
+
+### November 2026
 
 Changes since this repository was first published:
 
@@ -341,12 +378,14 @@ Changes since this repository was first published:
 ## Native code (not published)
 
 Media is decrypted natively so plaintext never round-trips through JavaScript:
-photos, videos (a chunked AES-GCM container that is decrypted chunk by chunk
-while playing, with decrypted chunks held only in RAM), PDFs and scans, and the
-journal-to-book renderer. These use the same master key and per-file DEKs
-described above. Their implementation is not published at this time; the
-JavaScript side that unwraps a DEK and hands it to native code is
-(`native-modules/WispdayEncryptedImageView.tsx`).
+photos, videos and audio (the WDC2 chunked AES-GCM container, decrypted chunk
+by chunk while playing, with decrypted chunks held only in RAM), PDFs and
+scans, and the journal-to-book renderer. These use the same master key and
+per-file DEKs described above. The Swift implementation is not published at
+this time. What is published: the WDC2 format and its executable reference
+(`wdc2/`), which the iOS code must match byte for byte (it runs the same
+known-answer test), and the JavaScript side that unwraps a DEK and hands it to
+native code (`native-modules/WispdayEncryptedImageView.tsx`).
 
 ---
 

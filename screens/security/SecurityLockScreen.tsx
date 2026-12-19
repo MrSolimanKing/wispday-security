@@ -1,11 +1,12 @@
 // SecurityLockScreen.tsx
 import React, { useEffect, useState, useRef } from 'react';
 import { View, Text, TouchableOpacity, ActivityIndicator, AppState, AppStateStatus, Linking } from 'react-native';
-import BootSplash from "react-native-bootsplash";
+import { hideSplash as hideLaunchSplash } from "../../startup/splashGate";
 import * as LocalAuthentication from 'expo-local-authentication';
 import { encryptionService } from '../../middleware/EncryptionMiddleware';
 import { rotateDatabaseFiles } from '../../database/AppDatabase';
 import { appStorage } from '../../storage/AppStorage';
+import { notifyMaxSecurityShieldChanged } from '../../security/MaxSecurityShieldHost';
 import { useTranslation } from 'react-i18next'; // Added translation import
 
 export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecureLogout }: any) {
@@ -20,6 +21,13 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
   // 🛡️ Track if the app ACTUALLY hit the background
   const hasHitBackground = useRef(false);
   const lastAutoRetry = useRef(0);
+  // The first unlock couldn't start because the app wasn't active yet (a cold start from a widget
+  // switches inactive/active around the startup Face ID): it starts on the next "active" instead.
+  const firstAttemptPending = useRef(false);
+
+  // On a cold start this screen sits under the launch splash. The splash goes away on EVERY result
+  // (not just success), so the message and the Unlock button can never stay hidden behind it.
+  const hideSplash = () => { hideLaunchSplash('lock-screen'); };
 
   // 🛡️ PASSIVE SECURITY GUARD: Checks hardware and permission status without triggering a prompt
   const checkBiometricAvailability = async (): Promise<boolean> => {
@@ -30,6 +38,7 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
       if (!hasHardware || !isEnrolled) {
         outcomeRef.current = 'permission_disabled';
         setOutcome('permission_disabled');
+        hideSplash();
         return false;
       }
       return true;
@@ -70,7 +79,7 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
       if (result === 'success') {
         outcomeRef.current = 'none';
         setOutcome('none');
-        BootSplash.hide({ fade: true });
+        hideSplash();
         // Never wait forever: if reopening hangs, the button comes back (and the next return
         // asks for Face ID again) instead of a spinner that blocks every later attempt.
         let timer: ReturnType<typeof setTimeout> | null = null;
@@ -83,12 +92,14 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
       }
       outcomeRef.current = result;
       setOutcome(result);
+      hideSplash();
     } catch (e) {
       console.log('Unlock failed', e);
       if (isMounted.current) {
         outcomeRef.current = 'failed';
         setOutcome('failed');
       }
+      hideSplash();
     } finally {
       attemptingRef.current = false;
       if (isMounted.current) setChecking(false);
@@ -101,11 +112,20 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
     // 1. Initial boot validation and check
     const initBoot = async () => {
       const available = await checkBiometricAvailability();
-      if (available && AppState.currentState === 'active') {
+      if (!available) return;
+      if (AppState.currentState === 'active') {
         attemptUnlock();
+      } else {
+        firstAttemptPending.current = true;
       }
     };
     initBoot();
+
+    // Safety net: never a splash on top of this screen for long. While Face ID is still being asked
+    // (attempting) it stays – that attempt removes it whatever the result.
+    const splashGuard = setTimeout(() => {
+      if (isMounted.current && !attemptingRef.current) hideSplash();
+    }, 4000);
 
     if (AppState.currentState === 'background') {
       hasHitBackground.current = true;
@@ -130,6 +150,13 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
           return;
         }
 
+        // First unlock that couldn't start at mount (app wasn't active yet): start it now.
+        if (firstAttemptPending.current) {
+          firstAttemptPending.current = false;
+          if (!attemptingRef.current) attemptUnlock();
+          return;
+        }
+
         // 🛡️ CRITICAL LOOP BREAKER:
         if (!cameFromBg) return;
         if (encryptionService.isIntentionalBackground) return;
@@ -145,6 +172,7 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
 
     return () => {
       isMounted.current = false;
+      clearTimeout(splashGuard);
       subscription.remove();
       encryptionService.isIntentionalBackground = false;
     };
@@ -176,6 +204,7 @@ export function SecurityLockScreen({ theme, onUnlockSuccess, softLogout, onSecur
         encryptionService.forceClearInvalidatedBiometrics();
         appStorage.set('vault_key_binding_enabled', false);
         appStorage.set('max_security_enabled', false);
+        notifyMaxSecurityShieldChanged();
  
         await rotateDatabaseFiles();
         

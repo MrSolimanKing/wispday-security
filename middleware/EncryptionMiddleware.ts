@@ -126,6 +126,8 @@ import { Buffer as NitroBuffer } from 'react-native-nitro-buffer';
 // react-native-quick-crypto       →  already imported above; now also handles files
 import fs, { Paths } from 'react-native-nitro-file-system';
 import { appStorage } from '../storage/AppStorage';
+import { launchKeychain } from '../startup/launchKeychain';
+import { FAST_KEYS_SLOT, deleteFastKeys, forgetFastKeysInMemory, seedFastKeys } from '../database/fastDbKeys';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const ALGORITHM     = 'aes-128-gcm';   // text encryption  (unchanged)
@@ -166,6 +168,7 @@ export const ALL_KEY_STORAGE_SLOTS = [
   STORAGE_KEYS.MNEMONIC,
   STORAGE_KEYS.IDENTITY_PRIVATE,
   STORAGE_KEYS.MIRROR_DB_KEY,
+  FAST_KEYS_SLOT, // 1.5.0 fast database keys (derived from the two DB keys above; purged with them)
 ];
  
 
@@ -364,6 +367,56 @@ class EncryptionService {
     return thisRead;
   }
 
+  /**
+   * Read-only Standard-mode prefetch of the two local SQLCipher DB keys.
+   * Never prompts Face ID, never mutates Keychain, and never caches until
+   * `seedPrefetchedStandardDbKeys()` is called after FreshInstallGuard confirms `'ok'`.
+   */
+  public async prefetchStandardDbKeys(): Promise<{ deviceKey: string | null; mirrorKey: string | null; fastKeys?: string | null }> {
+    if (this.isBiometricProtectionEnabled()) {
+      return { deviceKey: null, mirrorKey: null, fastKeys: null };
+    }
+    // 1.5.0: iOS already read these natively at launch (read-only, never Face ID). Anything not
+    // found there is read from the Keychain exactly as before.
+    const launch = await launchKeychain();
+    const fromLaunch = (name: string): string | null => {
+      const v = launch?.[name];
+      return typeof v === 'string' && v.length > 0 ? v : null;
+    };
+    const [deviceKey, mirrorKey, fastKeys] = await Promise.all([
+      this.extractedDeviceKey
+        ? Promise.resolve(this.extractedDeviceKey)
+        : fromLaunch(STORAGE_KEYS.DEVICE_DB_KEY)
+          ?? SecureStore.getItemAsync(STORAGE_KEYS.DEVICE_DB_KEY).catch(() => null),
+      this.extractedMirrorKey
+        ? Promise.resolve(this.extractedMirrorKey)
+        : fromLaunch(STORAGE_KEYS.MIRROR_DB_KEY)
+          ?? SecureStore.getItemAsync(STORAGE_KEYS.MIRROR_DB_KEY, {
+            keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+          }).catch(() => null),
+      // The fast-key item is always a plain item: if the native read ran, its answer is final.
+      fromLaunch(FAST_KEYS_SLOT)
+        ?? (launch ? Promise.resolve(null) : SecureStore.getItemAsync(FAST_KEYS_SLOT).catch(() => null)),
+    ]);
+    return { deviceKey, mirrorKey, fastKeys };
+  }
+
+  /**
+   * Seeds the in-memory Standard-mode DB key caches after FreshInstallGuard confirms `'ok'`.
+   * Never runs in Biometric/Max Security mode, and ignores null/empty values so the normal
+   * getOrGenerate* paths still run whenever a key is missing.
+   */
+  public seedPrefetchedStandardDbKeys(prefetched: { deviceKey: string | null; mirrorKey: string | null; fastKeys?: string | null }): void {
+    if (this.isBiometricProtectionEnabled()) return;
+    seedFastKeys(prefetched.fastKeys ?? null);
+    if (prefetched.deviceKey && !this.extractedDeviceKey) {
+      this.extractedDeviceKey = prefetched.deviceKey;
+    }
+    if (prefetched.mirrorKey && !this.extractedMirrorKey) {
+      this.extractedMirrorKey = prefetched.mirrorKey;
+    }
+  }
+
   public async getOrGenerateDeviceKey(): Promise<string> {
     if (this.deviceKeyPromise) return this.deviceKeyPromise;
 
@@ -488,6 +541,15 @@ class EncryptionService {
   return key;
 }
 
+  /**
+   * 1.5.0 fast database open: the two database passphrases from memory, Standard mode only (never a
+   * Keychain read, never Face ID). null in Vault / Maximum Security or when they aren't loaded.
+   */
+  public getStandardDbKeysInMemory(): { deviceKey: string | null; mirrorKey: string | null } | null {
+    if (this.isBiometricProtectionEnabled()) return null;
+    return { deviceKey: this.extractedDeviceKey, mirrorKey: this.extractedMirrorKey };
+  }
+
   /** Why the last biometric unlock failed — for the lock screen to message correctly. */
   public getLastFailureKind(): 'auth_unavailable' | 'invalidated' | null {
     return this.lastFailureKind;
@@ -525,6 +587,130 @@ class EncryptionService {
     } catch (error) {
       this.cleanup();
       return { success: false, error: 'Generation failed' };
+    }
+  }
+
+  /**
+   * Resumes a master key that was generated during an unfinished SetupEncryptionScreen flow
+   * for THIS SAME USER (gated by `pending_encryption_setup_user_id` at the caller).
+   * - Never overwrites or discards an existing key.
+   * - Ensures both the master key AND device key are loaded into RAM (so guest migration works).
+   * - Heals partial crashes between MASTER_KEY and MNEMONIC writes in Standard mode.
+   */
+  public async resumePendingSetupKey(): Promise<InitResult> {
+    try {
+      // Ensure deviceKey is in RAM so guest-encrypted rows decrypt cleanly during setup/migration.
+      await this.getOrGenerateDeviceKey();
+
+      let keyBuffer: Buffer | null = null;
+      let mnemonic: string | null = null;
+
+      // 1. Already unlocked in RAM (zero extra Keychain / Face ID prompt).
+      if (this.key && this.key.length === KEY_LENGTH) {
+        keyBuffer = this.key;
+        const storedMnemonic = await SecureStore.getItemAsync(STORAGE_KEYS.MNEMONIC).catch(() => null);
+        if (storedMnemonic && bip39.validateMnemonic(storedMnemonic.trim().toLowerCase())) {
+          const clean = storedMnemonic.trim().toLowerCase();
+          const derived = Buffer.from(bip39.mnemonicToEntropy(clean), 'hex');
+          if (derived.equals(this.key)) {
+            mnemonic = clean;
+          }
+        }
+        if (!mnemonic) {
+          mnemonic = this.mnemonicFromMasterKey();
+        }
+      } else if (this.isBiometricProtectionEnabled()) {
+        // 2. Biometric Vault mode: route through the single-prompt coordinator.
+        const bundled = await this.loadBiometricBundleOnce();
+        if (!bundled) {
+          return { success: false, error: 'BIOMETRIC_LOCKED' };
+        }
+        if (bundled.masterKey) {
+          const decoded = Buffer.from(bundled.masterKey, 'base64');
+          if (decoded.length === KEY_LENGTH) {
+            keyBuffer = decoded;
+            this.key = decoded;
+            this.isReady = true;
+            mnemonic = this.mnemonicFromMasterKey();
+          }
+        }
+      } else {
+        // 3. Standard mode: load MASTER_KEY and/or MNEMONIC and verify consistency.
+        const [storedMnemonicRaw, storedMaster] = await Promise.all([
+          SecureStore.getItemAsync(STORAGE_KEYS.MNEMONIC).catch(() => null),
+          this.loadKeyFromDevice(),
+        ]);
+        const cleanMnemonic = storedMnemonicRaw ? storedMnemonicRaw.trim().toLowerCase() : null;
+        const validMnemonic = cleanMnemonic && bip39.validateMnemonic(cleanMnemonic) ? cleanMnemonic : null;
+
+        if (validMnemonic) {
+          const derived = Buffer.from(bip39.mnemonicToEntropy(validMnemonic), 'hex');
+          if (storedMaster && storedMaster.length === KEY_LENGTH && !storedMaster.equals(derived)) {
+            console.error('🛑 [Encryption] resumePendingSetupKey: MASTER_KEY and MNEMONIC mismatch.');
+            return { success: false, error: 'KEY_MISMATCH' };
+          }
+          keyBuffer = derived;
+          mnemonic = validMnemonic;
+          if (!storedMaster) {
+            // Heal if app was killed before MASTER_KEY finished persisting.
+            this.key = keyBuffer;
+            this.isReady = true;
+            await this.persistKey(keyBuffer);
+          }
+        } else if (storedMaster && storedMaster.length === KEY_LENGTH) {
+          // Heal if app was killed between persistKey() and setItemAsync(MNEMONIC).
+          keyBuffer = storedMaster;
+          mnemonic = bip39.entropyToMnemonic(storedMaster.toString('hex'));
+          await SecureStore.setItemAsync(STORAGE_KEYS.MNEMONIC, mnemonic, {
+            keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+            requireAuthentication: false,
+          }).catch(() => {});
+        }
+      }
+
+      if (!keyBuffer || !mnemonic) {
+        return { success: false, error: 'NO_PENDING_KEY' };
+      }
+
+      this.key = keyBuffer;
+      this.isReady = true;
+      const verifier = this.encrypt(VERIFICATION_PHRASE);
+      if (!verifier) {
+        return { success: false, error: 'VERIFIER_FAILED' };
+      }
+
+      return { success: true, verifier, mnemonic };
+    } catch (error: any) {
+      const msg = String(error?.message || '');
+      if (msg === 'AUTH_TEMPORARILY_UNAVAILABLE' || msg === 'BIOMETRIC_BUNDLE_UNAVAILABLE') {
+        return { success: false, error: 'BIOMETRIC_LOCKED' };
+      }
+      console.warn('⚠️ [Encryption] resumePendingSetupKey failed:', error);
+      return { success: false, error: 'RESUME_FAILED' };
+    }
+  }
+
+  /**
+   * Pure read-only verification: checks whether a candidate 12-word phrase decrypts
+   * `serverVerifier` to VERIFICATION_PHRASE without mutating RAM (`this.key` / `this.isReady`)
+   * or touching any SecureStore slot. Used to validate iCloud Keychain recovery candidates.
+   */
+  public verifyMnemonicAgainstVerifier(mnemonicString: string, serverVerifier: string): boolean {
+    try {
+      const clean = mnemonicString.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!clean || !serverVerifier?.includes(':') || !bip39.validateMnemonic(clean)) return false;
+      const parts = serverVerifier.split(':');
+      if (parts.length !== 3) return false;
+      const keyBuffer = Buffer.from(bip39.mnemonicToEntropy(clean), 'hex');
+      if (keyBuffer.length !== KEY_LENGTH) return false;
+      const [iv, tag, content] = parts;
+      const decipher = QuickCrypto.createDecipheriv(ALGORITHM, keyBuffer, Buffer.from(iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(tag, 'base64') as any);
+      let plain = decipher.update(content, 'base64', 'utf8');
+      plain += decipher.final('utf8');
+      return plain === VERIFICATION_PHRASE;
+    } catch {
+      return false;
     }
   }
 
@@ -580,7 +766,11 @@ class EncryptionService {
       const bundled = parseBundledKeys(bundledRaw);
 
       if (bundled?.deviceKey) {
-        const cleanBundle = { deviceKey: bundled.deviceKey, masterKey: null };
+        const cleanBundle: BundledKeys = {
+          deviceKey: bundled.deviceKey,
+          masterKey: null,
+          ...(bundled.mirrorKey ? { mirrorKey: bundled.mirrorKey } : {}),
+        };
         await SecureStore.setItemAsync(STORAGE_KEYS.BUNDLED_KEY, JSON.stringify(cleanBundle), {
           keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
           requireAuthentication: true,
@@ -776,6 +966,9 @@ class EncryptionService {
 
   public async setKeyProtection(requireBiometric: boolean): Promise<void> {
     console.log(`🔐 [Encryption] Migrating keys → biometric: ${requireBiometric}`);
+    // 1.5.0: the fast database keys (Standard mode only) go first, in BOTH directions, before
+    // anything else changes. Losing them only costs speed; they are re-derived in Standard mode.
+    await deleteFastKeys();
     const isGuest = !this.key || !this.isReady;
 
     // ── Resolve the device key from the cheapest available source ──────────────
@@ -1003,19 +1196,30 @@ class EncryptionService {
     if (this.isBiometricProtectionEnabled()) {
       // 🛡️ FIX 3: Write new keys to the Vault if Vault Binding is active
       let deviceKey = this.extractedDeviceKey || await SecureStore.getItemAsync(STORAGE_KEYS.DEVICE_DB_KEY);
-      
+      let mirrorKey = this.extractedMirrorKey;
+
       if (!deviceKey) {
         const bundledRaw = await SecureStore.getItemAsync(STORAGE_KEYS.BUNDLED_KEY);
-        deviceKey = parseBundledKeys(bundledRaw)?.deviceKey ?? null;
+        const parsed = parseBundledKeys(bundledRaw);
+        deviceKey = parsed?.deviceKey ?? null;
+        if (!mirrorKey) mirrorKey = parsed?.mirrorKey ?? null;
+      }
+      if (!mirrorKey) {
+        mirrorKey = await SecureStore.getItemAsync(STORAGE_KEYS.MIRROR_DB_KEY).catch(() => null);
       }
 
       if (deviceKey) {
-        const bundle: BundledKeys = { deviceKey, masterKey: keyBuffer.toString('base64') };
+        const bundle: BundledKeys = {
+          deviceKey,
+          masterKey: keyBuffer.toString('base64'),
+          ...(mirrorKey ? { mirrorKey } : {}),
+        };
         await SecureStore.setItemAsync(STORAGE_KEYS.BUNDLED_KEY, JSON.stringify(bundle), {
           keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
           requireAuthentication: true,
         });
-        this.extractedDeviceKey = deviceKey; 
+        this.extractedDeviceKey = deviceKey;
+        if (mirrorKey) this.extractedMirrorKey = mirrorKey;
         this.biometricBundleLoaded = true;
         // The Keychain accepted the write (it throws otherwise): this key is in the bundle.
         this.masterKeySavedInBundle = keyBuffer.equals(this.key ?? Buffer.alloc(0));
@@ -1123,50 +1327,101 @@ public async resetDevice(): Promise<void> {
 
 
   /**
-   * Derives a deterministic X25519 key pair from the user's mnemonic.
-   * The private key is stored in SecureStore — never leaves the device.
-   * Returns the public key as a base64 string for upload to the server.
+   * The account's identity key pair (X25519), for sharing later (shared journals). Nothing
+   * encrypts or decrypts with it yet.
    *
-   * Called once during completeEncryptionSetup, after the master key exists.
-   */ 
+   * v2 (1 Dec 2026): really derived from the master key (= the 12 words), so every device the
+   * account is restored on gets the SAME key pair:
+   *   seed = HKDF-SHA256(masterKey, salt: none, info: "wispday-identity-x25519-v1", 32 bytes)
+   *   private key = X25519 key from that seed (raw import; X25519 clamps it)
+   * The private key is NOT stored: it can be recomputed from the master key whenever it's needed
+   * (see getIdentityPrivateKey), so it's protected exactly like the master key (incl. Max Security).
+   * v1 made a random key per call (the seed was computed but ignored) and saved it in a plain
+   * Keychain item; that item is removed here. Nothing ever read it.
+   *
+   * Returns the public key (SPKI DER, base64) for the server, or null (no master key / failure).
+   */
   public async generateIdentityKeyPair(): Promise<string | null> {
     try {
-      // 1. Derive a deterministic seed from the mnemonic
-      //    Different path from the master key — append "identity" to distinguish
-      const mnemonic = (await SecureStore.getItemAsync(STORAGE_KEYS.MNEMONIC).catch(() => null))
-        ?? this.mnemonicFromMasterKey(); // Maximum Security: rebuilt from the key (identical words)
-      if (!mnemonic) return null;
+      const keyObjects = this.identityKeyObjects();
+      if (!keyObjects) return null;
+      const spki = keyObjects.publicKeySpki;
 
-      // Use HKDF-style domain separation: hash(mnemonic + "identity")
-      // QuickCrypto's createHash gives us a simple, stable derivation
-      const seed = QuickCrypto
-        .createHash('sha256')
-        .update(Buffer.from(mnemonic + ':diary_identity_v1', 'utf8'))
-        .digest();                         // 32-byte Buffer
+      // The v1 random private key: never used by anything, no longer needed.
+      SecureStore.deleteItemAsync(STORAGE_KEYS.IDENTITY_PRIVATE).catch(() => {});
 
-      // 2. Generate X25519 key pair from seed
-      const { privateKey, publicKey } = QuickCrypto.generateKeyPairSync('x25519', {
-        privateKeyEncoding: { type: 'pkcs8',   format: 'der' },
-        publicKeyEncoding:  { type: 'spki',    format: 'der' },
-      });
-
-      // 3. Store private key in SecureStore — never leaves device
-      await SecureStore.setItemAsync(
-        STORAGE_KEYS.IDENTITY_PRIVATE,
-        Buffer.from(privateKey).toString('base64'),
-        {
-          keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-          requireAuthentication: false,
-        }
-      );
-
-      // 4. Return public key as base64 for server upload
-      return Buffer.from(publicKey).toString('base64');
-
+      return Buffer.from(spki).toString('base64');
     } catch (error) {
       console.error('❌ [Encryption] generateIdentityKeyPair failed:', error);
       return null;
     }
+  }
+
+  /**
+   * Locked collections (src/journals/lockedKeyService.ts): a COPY of the master key, mixed into the
+   * locked-collections key so the server can't guess the password. Accounts only: guests get null
+   * (their key would change when they create an account, which would lock them out).
+   */
+  public getLockedCollectionsAccountKey(): Buffer | null {
+    return this.key ? Buffer.from(this.key) : null;
+  }
+
+  /** The identity private key, recomputed from the master key (null while locked / for guests). */
+  public getIdentityPrivateKey(): any | null {
+    try {
+      return this.identityKeyObjects()?.privateKey ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private identityKeyObjects(): { privateKey: any; publicKeySpki: Buffer } | null {
+    if (!this.key || !this.isReady) return null;
+    const seed = Buffer.from(
+      QuickCrypto.hkdfSync('sha256', this.key, Buffer.alloc(0), Buffer.from('wispday-identity-x25519-v1', 'utf8'), 32) as any,
+    );
+    try {
+      const privateKey = (QuickCrypto as any).createPrivateKey({
+        key: seed,
+        format: 'raw-private',
+        asymmetricKeyType: 'x25519',
+      });
+      // Public key = X25519(private, 9). Not createPublicKey(privateKey): quick-crypto returned
+      // different bytes there on the device (see src/crypto/sealedBox.ts publicFromPrivate).
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { publicFromPrivate, spkiFromRaw } = require('../crypto/sealedBox');
+      const publicKeySpki = spkiFromRaw(publicFromPrivate(QuickCrypto as any, privateKey));
+      return { privateKey, publicKeySpki };
+    } finally {
+      seed.fill(0);
+    }
+  }
+
+  /**
+   * A one-way secret derived from the master key for one purpose (HKDF-SHA256, `info` = the
+   * purpose's label). It can't be used to get back to the master key, and different labels give
+   * unrelated secrets. Null while locked / for guests. The caller should zero it after use.
+   * Used by the share inbox (src/share/inboxKeys.ts). Additive: no existing key is changed.
+   */
+  public deriveSecret(info: string): Buffer | null {
+    if (!this.key || !this.isReady) return null;
+    return Buffer.from(QuickCrypto.hkdfSync('sha256', this.key, Buffer.alloc(0), Buffer.from(info, 'utf8'), 32) as any);
+  }
+
+  /** Same, from the device key (guests have no master key). Null until the device key is loaded. */
+  public deriveDeviceSecret(info: string): Buffer | null {
+    if (!this.extractedDeviceKey) return null;
+    const raw = Buffer.from(this.extractedDeviceKey, /^[0-9a-f]+$/i.test(this.extractedDeviceKey) ? 'hex' : 'utf8');
+    try {
+      return Buffer.from(QuickCrypto.hkdfSync('sha256', raw, Buffer.alloc(0), Buffer.from(info, 'utf8'), 32) as any);
+    } finally {
+      raw.fill(0);
+    }
+  }
+
+  /** True when an account master key is unlocked (not a guest, not locked). */
+  public get hasUnlockedMasterKey(): boolean {
+    return !!this.key && this.isReady;
   }
 
   // ─── Text encryption (UNCHANGED) ──────────────────────────────────────────
@@ -1178,7 +1433,7 @@ public async resetDevice(): Promise<void> {
 
     try {
       const iv      = QuickCrypto.randomBytes(IV_LENGTH);
-      const cipher  = QuickCrypto.createCipheriv(ALGORITHM, this.key, iv);
+      const cipher  = QuickCrypto.createCipheriv(ALGORITHM, encryptionKey, iv);
       let encrypted = cipher.update(text, 'utf8', 'base64');
       encrypted    += cipher.final('base64');
       const authTag = cipher.getAuthTag().toString('base64');
@@ -1209,6 +1464,9 @@ public async resetDevice(): Promise<void> {
   // }
 
   public decrypt(encryptedBundle: string): string {
+    // Locked collections (src/journals/lockedCrypto.ts): encrypted with the collection key, never
+    // with the master key. Return the fixed placeholder without trying (and without caching text).
+    if (typeof encryptedBundle === 'string' && encryptedBundle.startsWith('WLC1~')) return '🔐 Locked';
     const keysToTry = [];
     if (this.key) keysToTry.push(this.key);
     const guestKey = this.getGuestFallbackKey();
@@ -1674,7 +1932,17 @@ public async resetDevice(): Promise<void> {
   //   }
   // }
 
+  /** Locked collections: unwraps a media key wrapped with a collection key (set by lockedBootstrap). */
+  private lockedDekUnwrapper: ((encrypted_dek: string, dek_iv: string, dek_tag: string) => Buffer | null) | null = null;
+  public setLockedDekUnwrapper(fn: ((encrypted_dek: string, dek_iv: string, dek_tag: string) => Buffer | null) | null): void {
+    this.lockedDekUnwrapper = fn;
+  }
+
   public unwrapDEK(encrypted_dek: string, dek_iv: string, dek_tag: string): Buffer | null {
+    // Media of an entry in a locked collection: only the collection key opens it (null while locked).
+    if (typeof encrypted_dek === 'string' && encrypted_dek.startsWith('WLC1~')) {
+      try { return this.lockedDekUnwrapper ? this.lockedDekUnwrapper(encrypted_dek, dek_iv, dek_tag) : null; } catch { return null; }
+    }
     // ⚡ FIX: Prioritize Master Key, fallback to Guest Key seamlessly
     const keysToTry = [];
     if (this.key) keysToTry.push(this.key);
@@ -1722,6 +1990,7 @@ public async resetDevice(): Promise<void> {
       this.key.fill(0);
       this.key = null;
     }
+    forgetFastKeysInMemory();
     this.extractedDeviceKey     = null;
     this.extractedMirrorKey     = null; 
     this.deviceKeyPromise       = null;
@@ -1785,6 +2054,7 @@ public async resetDevice(): Promise<void> {
       this.key.fill(0);
       this.key = null;
     }
+    forgetFastKeysInMemory();
     this.extractedDeviceKey    = null;
     this.extractedMirrorKey    = null; 
     this.deviceKeyPromise      = null;

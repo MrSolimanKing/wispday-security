@@ -2,19 +2,28 @@ import { encryptionService } from '../middleware/EncryptionMiddleware';
 import { powerSync } from '../database/AppDatabase';
 import { UploadQueueManager } from '../utils/UploadQueueManager';
 import { reencryptLocation } from '../utils/location/locationCodec';
+import { isDecryptErrorText } from '../utils/decryptErrorText';
+import { looksLikeEncryptedBundle, safeMigrateField } from '../utils/encryptionSetupGuard';
 
 export const migrateLocalDataToEncrypted = async () => {
   console.log("🔒 Starting Migration: Guest Keys -> Master Keys...");
+
+  // Safety invariant: NEVER migrate unless the master key is unlocked in RAM AND
+  // the device key is loaded (so guest-encrypted rows can be decrypted cleanly).
+  if (!encryptionService.hasUnlockedMasterKey) {
+    throw new Error('MASTER_KEY_NOT_LOADED: Cannot migrate guest data without an active master key.');
+  }
+  await encryptionService.getOrGenerateDeviceKey();
 
   try {
     // 1. FETCH ALL DATA FIRST (Read-only, completely safe from crashes)
     console.log("🔒 Fetching all local data for migration...");
     const [itemsResult, repliesResult, goalsResult, habitsResult, collectionsResult] = await Promise.all([
-      powerSync.getAll('SELECT * FROM items WHERE deleted_at IS NULL'),
-      powerSync.getAll('SELECT * FROM item_replies WHERE deleted_at IS NULL'),
-      powerSync.getAll('SELECT * FROM goals WHERE deleted_at IS NULL'),
-      powerSync.getAll('SELECT * FROM habits WHERE deleted_at IS NULL'),
-      powerSync.getAll('SELECT * FROM collections WHERE deleted_at IS NULL')
+      powerSync.getAll<any>('SELECT * FROM items WHERE deleted_at IS NULL'),
+      powerSync.getAll<any>('SELECT * FROM item_replies WHERE deleted_at IS NULL'),
+      powerSync.getAll<any>('SELECT * FROM goals WHERE deleted_at IS NULL'),
+      powerSync.getAll<any>('SELECT * FROM habits WHERE deleted_at IS NULL'),
+      powerSync.getAll<any>('SELECT * FROM collections WHERE deleted_at IS NULL')
     ]);
 
     // 2. PERFORM ALL WRITES IN A SINGLE TRANSACTION
@@ -22,25 +31,22 @@ export const migrateLocalDataToEncrypted = async () => {
     // and the database remains exactly as it was before the migration started.
     await powerSync.writeTransaction(async (tx) => {
       
-      const isEnc = (txt: string) => txt && txt.includes(':') && txt.split(':').length === 3;
-      const safeDec = (txt: string) => isEnc(txt) ? (encryptionService.decrypt(txt) || txt) : txt;
-      const safeEnc = (txt: string) => txt ? (encryptionService.encrypt(txt) || txt) : txt;
+      const dec = (txt: string) => encryptionService.decrypt(txt);
+      const enc = (txt: string) => encryptionService.encrypt(txt);
+      const migrateText = <T extends string | null | undefined>(txt: T): T =>
+        safeMigrateField(txt, dec, enc);
 
       // --- 1. MIGRATE ITEMS ---
       if (itemsResult.length > 0) {
         console.log(`🔒 Migrating ${itemsResult.length} Items...`);
         for (const row of itemsResult) {
-          const plainContent = safeDec(row.content || '');
-          const newEncryptedContent = safeEnc(plainContent);
-
-          const plainNotes = safeDec(row.notes || '');
-          const newEncryptedNotes = safeEnc(plainNotes);
+          const newEncryptedContent = migrateText(row.content || '');
+          const newEncryptedNotes = migrateText(row.notes || '');
 
           // Migrate Categories
           let newEncryptedCategories = row.categories;
           if (row.categories) {
-             const plainCategories = safeDec(row.categories);
-             newEncryptedCategories = safeEnc(plainCategories);
+             newEncryptedCategories = migrateText(row.categories);
           }
 
           let migratedMediaJson = row.media_items;
@@ -48,21 +54,47 @@ export const migrateLocalDataToEncrypted = async () => {
             try {
               const mediaArray = JSON.parse(row.media_items);
               const updatedMediaArray = mediaArray.map((m: any) => {
+                let next = m;
                 if (m.encryptedDek && m.dekIv && m.dekTag) {
                   const dekBuffer = encryptionService.unwrapDEK(m.encryptedDek, m.dekIv, m.dekTag);
                   if (dekBuffer) {
                     const newWrapped = encryptionService.wrapDEK(dekBuffer);
                     if (newWrapped) {
-                      return {
-                        ...m,
+                      next = {
+                        ...next,
                         encryptedDek: newWrapped.encrypted_dek,
                         dekIv: newWrapped.dek_iv,
-                        dekTag: newWrapped.dek_tag
+                        dekTag: newWrapped.dek_tag,
                       };
                     }
                   }
                 }
-                return m;
+                if (m.drawing?.encryptedDek && m.drawing?.dekIv && m.drawing?.dekTag) {
+                  const drawingDek = encryptionService.unwrapDEK(m.drawing.encryptedDek, m.drawing.dekIv, m.drawing.dekTag);
+                  if (drawingDek) {
+                    const newDrawingWrapped = encryptionService.wrapDEK(drawingDek);
+                    if (newDrawingWrapped) {
+                      next = {
+                        ...next,
+                        drawing: {
+                          ...m.drawing,
+                          encryptedDek: newDrawingWrapped.encrypted_dek,
+                          dekIv: newDrawingWrapped.dek_iv,
+                          dekTag: newDrawingWrapped.dek_tag,
+                        },
+                      };
+                    }
+                  }
+                }
+                if (typeof m.placeData === 'string' && m.placeData) {
+                  const newPlaceData = migrateText(m.placeData);
+                  if (newPlaceData !== m.placeData) next = { ...next, placeData: newPlaceData };
+                }
+                if (typeof m.encName === 'string' && m.encName) {
+                  const newEncName = migrateText(m.encName);
+                  if (newEncName !== m.encName) next = { ...next, encName: newEncName };
+                }
+                return next;
               });
               migratedMediaJson = JSON.stringify(updatedMediaArray);
             } catch (e) {
@@ -93,8 +125,7 @@ export const migrateLocalDataToEncrypted = async () => {
       if (repliesResult.length > 0) {
         console.log(`🔒 Migrating ${repliesResult.length} Replies...`);
         for (const row of repliesResult) {
-          const plainContent = safeDec(row.content || '');
-          const newEncryptedContent = safeEnc(plainContent);
+          const newEncryptedContent = migrateText(row.content || '');
 
           await tx.execute(
             `UPDATE item_replies SET content = ? WHERE id = ?`,
@@ -107,18 +138,25 @@ export const migrateLocalDataToEncrypted = async () => {
       if (goalsResult.length > 0) {
         console.log(`🔒 Migrating ${goalsResult.length} Goals...`);
         for (const row of goalsResult) {
-          const newTitle = safeEnc(safeDec(row.title));
-          const newDesc = safeEnc(safeDec(row.description));
+          const newTitle = migrateText(row.title);
+          const newDesc = migrateText(row.description);
 
           let newMilestonesStr = row.milestones;
           if (row.milestones) {
             try { 
-               const parsed = JSON.parse(safeDec(row.milestones)); 
-               const updated = parsed.map((m: any) => ({
-                 ...m,
-                 title: safeEnc(safeDec(m.title)) 
-               }));
-               newMilestonesStr = JSON.stringify(updated);
+               const decMilestones = looksLikeEncryptedBundle(row.milestones)
+                 ? dec(row.milestones)
+                 : row.milestones;
+               if (!isDecryptErrorText(decMilestones)) {
+                 const parsed = JSON.parse(decMilestones);
+                 if (Array.isArray(parsed)) {
+                   const updated = parsed.map((m: any) => ({
+                     ...m,
+                     title: migrateText(m.title),
+                   }));
+                   newMilestonesStr = JSON.stringify(updated);
+                 }
+               }
             } catch(e) {}
           }
 
@@ -140,8 +178,8 @@ export const migrateLocalDataToEncrypted = async () => {
       if (habitsResult.length > 0) {
         console.log(`🔒 Migrating ${habitsResult.length} Habits...`);
         for (const row of habitsResult) {
-          const newTitle = safeEnc(safeDec(row.title));
-          const newDesc = safeEnc(safeDec(row.description));
+          const newTitle = migrateText(row.title);
+          const newDesc = migrateText(row.description);
 
           await tx.execute(
             `UPDATE habits SET 
@@ -161,8 +199,8 @@ export const migrateLocalDataToEncrypted = async () => {
       if (collectionsResult.length > 0) {
         console.log(`🔒 Migrating ${collectionsResult.length} Collections...`);
         for (const row of collectionsResult) {
-          const newName = safeEnc(safeDec(row.name));
-          const newDesc = safeEnc(safeDec(row.description));
+          const newName = migrateText(row.name);
+          const newDesc = migrateText(row.description);
 
           await tx.execute(
             `UPDATE collections SET 
@@ -210,6 +248,26 @@ export const migrateLocalDataToEncrypted = async () => {
             }
           }
         }
+        // Also re-wrap companion PencilKit drawing strokes DEK so guest drawings stay editable after sync/reinstall.
+        if (entry.drawing?.encryptedDek && entry.drawing?.dekIv && entry.drawing?.dekTag) {
+          const drawingDek = encryptionService.unwrapDEK(
+            entry.drawing.encryptedDek,
+            entry.drawing.dekIv,
+            entry.drawing.dekTag,
+          );
+          if (drawingDek) {
+            const newDrawingWrapped = encryptionService.wrapDEK(drawingDek);
+            if (newDrawingWrapped) {
+              entry.drawing = {
+                ...entry.drawing,
+                encryptedDek: newDrawingWrapped.encrypted_dek,
+                dekIv: newDrawingWrapped.dek_iv,
+                dekTag: newDrawingWrapped.dek_tag,
+              };
+              entryModified = true;
+            }
+          }
+        }
       }
 
       if (entryModified) {
@@ -218,7 +276,8 @@ export const migrateLocalDataToEncrypted = async () => {
           UploadQueueManager.updateQueueEntry(itemId, entry.tempId, {
             encrypted_dek: entry.encrypted_dek,
             dek_iv: entry.dek_iv,
-            dek_tag: entry.dek_tag
+            dek_tag: entry.dek_tag,
+            ...(entry.drawing ? { drawing: entry.drawing } : {}),
           });
         }
       }

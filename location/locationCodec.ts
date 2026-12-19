@@ -18,6 +18,8 @@ export interface EntryLocation {
   lat?: number;
   lng?: number;
   name?: string;        // what the chip shows, e.g. "The Cabin" (user-editable)
+  /** Apple Maps category of a chosen place ("restaurant", "cafe", "park"…), for its icon. */
+  category?: string;
   street?: string;      // "Gulf Road" (exact precision only, never the house number)
   district?: string;    // neighbourhood / area, e.g. "Salmiya"
   city?: string;

@@ -25,7 +25,7 @@ export type EncryptedVideoFile = EncryptVideoResult & {
  *  3. Hands the raw DEK to native, which streams the file chunk by chunk
  *     (the video never passes through JS memory).
  *
- * Used when a video is added to an entry and by the Day One importer.
+ * Nothing in the app calls this yet — only the dev test screen.
  */
 export async function encryptVideoFile(
   sourceUri: string,

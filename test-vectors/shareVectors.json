@@ -1,0 +1,17 @@
+{
+  "shareId": "k3Jf9xQ2aB7cD8eF",
+  "secret": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+  "plain": {
+    "version": 3,
+    "name": "snapshot",
+    "data": "V0RTMQEAmxNuvjs+6WdrWQ0DYmi9QeLcfBCzqKD8fiDSOFR5YKJJrW8tgsf2G/Ma85kora0uKpiAPjGvM+UK266gyr44edBaRKE9e4KJsqeaMb6dO9Eoq70QdvtZZnd89QFG3K2Bst4VHJvT5fhRMCtkA4ovl7LUmIOz2IQLv9HP6YkFvpIX5iX6RvJJsZcIczG4f8LAbAi/MhCwpE37u9Q+ld7RVqPlNfee+m0D+btWwUlnAfUKua7H"
+  },
+  "password": {
+    "password": "Pässwörd 1",
+    "salt": "CQkJCQkJCQkJCQkJCQkJCQ",
+    "iterations": 600000,
+    "version": 1,
+    "name": "p00",
+    "data": "V0RTMQEBOq431dpOsVs2ItrajsIsdc5STbop0zIMrXLSXS0cq/2Lh9oO"
+  }
+}

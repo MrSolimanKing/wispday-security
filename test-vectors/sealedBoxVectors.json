@@ -1,0 +1,15 @@
+{
+  "masterKey": "AAECAwQFBgcICQoLDA0ODw==",
+  "infoKey": "wispday-share-inbox-v1/key",
+  "seed": "TObpijJYrB4po1wNhp3xS3IUc801fe56giB4xieC0Y0=",
+  "recipientPublic": "/3z47LW4TNjDx1UfNSb1Ece07FqPx94krA6hLh2RMy4=",
+  "ephemeralSeed": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+  "ephemeralPublic": "E75P6uryBMf9M1j8nAByGIHRdCeBKCJ+xnTzf3/pe20=",
+  "shared": "yVbWrupn9RWtBNY2IydVwYlkUfmZVLWUz94y5mqxSW8=",
+  "infoItem": "wispday-share-inbox-v1/item",
+  "itemKey": "0LAETt2PeLMKgjqViAR7WNWkBzm4259yGMyG2eilSo4=",
+  "nonce": "AAECAwQFBgcICQoL",
+  "plaintext": "TW9tIHNlbnQgdGhpcyBhZnRlciB0aGUgc3VyZ2VyeSDwn5mCIOKAlCDFn8O8a3Jhbiwg2LTZg9ix2KfZiw==",
+  "ciphertext": "pnmxsZMUJIl6oI2PIotU73Qb5pCNNLPmV2ymCEgqBC3WlgAh2AqZXVoU0qKpuRNOvoGzYhMKKt+VvhLzqg==",
+  "tag": "Us3I61aR9z2LIo7xhkdJJg=="
+}
