@@ -38,6 +38,21 @@ key, which is zero-filled on lock. The search mirror, which does hold decrypted 
 closed and its key evicted on lock (immediately in Maximum Security). See
 `hooks/useAppLockLifecycle.ts` and `database/SharedMirrorConnection.ts`.
 
+### `encrypt(x) || x` looks like it could store plain text. Can it?
+
+Not for a signed-in account, since 1.7.0. `encrypt()` returns null only where there is no account key at
+all (guests, or before encryption is set up); their text stays in the SQLCipher database. If an account's key
+isn't in memory, `encrypt()` throws and the save waits or stops (`accountKeyMissing`,
+`waitForWriteKey`). One exception on purpose: if the Keychain clearly answers that it holds no master key for the
+account, the app doesn't block writing. Up to 1.6.0 there was a real gap here: see the advisory in [CHANGELOG.md](CHANGELOG.md).
+
+### After signing out in Maximum Security, the Face ID item stays. Isn't that a problem?
+
+It also holds this device's own database keys, and rewriting it needs a Face ID prompt. So sign-outs are
+counted, and a master key from before the last one is ignored until the 12 words are entered
+(`security/vaultSession.ts`, since 1.6.0). If that count is ever lost, the key counts as valid again; the account
+sign-in and a Face ID match are still needed.
+
 ### `encryptFile()` doesn't delete the plaintext source. Can unencrypted files stay on disk?
 
 The callers own that, by design, because some sources must never be deleted (the user's

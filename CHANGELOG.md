@@ -3,6 +3,65 @@
 Security-relevant changes to the published WispDay security layer.
 Each entry names the WispDay iOS version that contains it.
 
+## v1.7.0 — December 2026
+
+### Security advisory: a save without the key could be stored without end-to-end encryption
+
+**What:** When WispDay leaves the screen, the encryption key is wiped from memory and read
+back from the Keychain on return. If the Keychain refused at that moment (seen on a Mac that
+woke behind its login screen), the key was missing while the app was open. Something saved
+in exactly that state could be stored as readable text, or a file's key could be wrapped with the
+device's own key instead of the account's. For a signed-in account, such text could then sync to
+WispDay's server without end-to-end encryption, protected only by HTTPS and access control.
+
+**Who:** Signed-in accounts on 1.6.0 and earlier, in Standard mode, only for something saved during such a
+moment. Everything saved while the key was in memory, which is the normal case, was encrypted.
+
+**Fix:** The app keeps asking for the key until the Keychain answers (`security/keyReturn.ts`), and
+nothing private can be saved without it: `encrypt()` throws, `wrapDEK()` refuses the device's key for an
+account's file, and every save waits first (`accountKeyMissing`, `waitForWriteKey` in
+`middleware/EncryptionMiddleware.ts`).
+
+**Action needed:** Update to 1.7.0.
+
+It was found during our own testing. We have no reports of it affecting anyone.
+
+### Also in this release
+
+- **Habit reminders** no longer show the habit's name on the lock screen in Maximum Security.
+- **Lock screen:** people entering their 12 words, and guests, are no longer sent back to the lock
+  screen by a glance at Control Center.
+- **Newly published:** `security/keyReturn.ts`, `security/keyReturnApp.ts`, `security/appInFront.ts`.
+- **Updated to the shipping code:** `EncryptionMiddleware.ts`, `useAppLockLifecycle.ts`,
+  `wipeLocalData.ts`, `MigrateLocalDataToEncrypted.ts`, `backup/format.ts`,
+  `WispdayEncryptedImageView.tsx`, audio, video and PDF encryption.
+
+## v1.6.0 — December 2026
+
+### Security advisory: Face ID could reopen the diary after signing out in Maximum Security
+
+**What:** Signing out deleted the local data, but in Maximum Security the old master key stayed inside
+the Face ID item. After signing in again with the same account, Face ID alone could open the
+diary without the 12 words. That weakened "sign out before travelling and keep the words at home".
+
+**Who:** People who signed out with Maximum Security on. The key was never readable without a Face ID
+match, and useless without signing in to the account.
+
+**Fix:** Sign-outs are counted, and a master key saved before the last one is ignored until the 12
+words are entered (`security/vaultSession.ts`, `retireVaultMasterKey`).
+
+**Action needed:** Update, and check that you have your 12 words before you sign out. A sign-out made on an
+older version isn't counted: sign out once more on 1.6.0 or later.
+
+It was found through an external review of this repository. Thank you.
+
+### New formats
+
+- **Live Photos:** the short video is a second encrypted file with its own key.
+- **Cards** (songs, podcasts, workouts, steps, moods, people): content encrypted like entry text, pictures
+  like photos.
+- **Handwriting search:** words are read on the device and stored encrypted with the drawing's key.
+
 ## v1.5.0 — December 2026
 
 Published with WispDay 1.5.0 (iOS). Repository versions now match the app.

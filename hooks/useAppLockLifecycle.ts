@@ -10,7 +10,13 @@ import { generateUUID } from '../utils/itemUtils';
 import { recordEvent } from '../api/analytics';
 import { useAuth } from '../providers/AuthProvider';
 import { createMMKV } from 'react-native-mmkv';
+import { closeSystemPicker } from '../photoPicker/systemPicker';
+import i18next from 'i18next';
+import Toast from 'react-native-toast-message';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
+import { keyReturn, keyReturnParts } from '../security/keyReturnApp';
+import { appInFront } from '../security/appInFront';
+import { isRunningOnMac } from '../utils/platform';
 
 const STANDARD_GRACE_MS = 20_000; // tune
 // const STANDARD_GRACE_MS = 10_000; // tune
@@ -143,6 +149,7 @@ export function closeAllSheetsForLock(): void {
   try {
     TrueSheet.dismissAll(false)?.catch?.(() => {});
   } catch {}
+  closeSystemPicker(false); // Apple's photo picker, for the same reason
 }
 
 // shared close routine
@@ -186,6 +193,33 @@ async function closeAndWipe(setIsDbReady: (v:boolean)=>void, setIsAppLocked: (v:
   }
 }
 
+// ── Standard security: the keys come back ───────────────────────────────────
+/** Changes when a wipe starts closing the databases, and when the app is back: a close still running then stops. */
+let standardClose = 0;
+let signedIn = () => false;
+
+keyReturnParts.after = async () => {
+  standardClose++;
+  await waitForLockTeardown(5000);
+  await reopenAllMirrors();
+  if (signedIn() && !powerSync.connected) await connectAndWatch();
+};
+
+/** Standard: 20 s after leaving. */
+async function wipeStandard(): Promise<void> {
+  // A Mac can report "background" late, when the app is in front again. No later event would bring the keys back.
+  if (isRunningOnMac) {
+    const left = standardClose;
+    if (await appInFront() || standardClose !== left) return; // back, also when that happened while asking
+  }
+  encryptionService.lockMemory(); // sync first
+  const mine = ++standardClose;
+  const run = closeSharedMirrorDbAsync(() => mine === standardClose).catch(() => {});
+  teardown = run;
+  await run;
+  if (teardown === run) teardown = null;
+}
+
 export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
   const backgroundTimeoutRef = useRef<number | null>(null);
   const backgroundTimestampRef = useRef<number | null>(null);
@@ -194,6 +228,12 @@ export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
   const { isAuthenticated } = useAuth();
   const isAuthRef = useRef(isAuthenticated);
   isAuthRef.current = isAuthenticated;
+  signedIn = () => isAuthRef.current;
+
+  // A save that has been waiting for the key for a moment says so (it goes through by itself).
+  useEffect(() => encryptionService.onSaveWaiting(() => {
+    Toast.show({ type: 'info', position: 'top', visibilityTime: 3500, text1: String(i18next.t('texts:ENTRY_DETAIL_VIEW:STILL_UNLOCKING_WAIT')) });
+  }), []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
@@ -264,9 +304,8 @@ export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
             BackgroundTimer.start();                       // claim the window
           backgroundTimestampRef.current = Date.now(); 
           backgroundTimeoutRef.current = BackgroundTimer.setTimeout(async () => {
-            encryptionService.lockMemory();              // sync first
-            try { await closeSharedMirrorDbAsync(); } catch {}
-            // diagMark(DIAG.wipe, Date.now());
+            backgroundTimeoutRef.current = null;
+            await wipeStandard();
             BackgroundTimer.stop();
           }, STANDARD_GRACE_MS);                                       // 3s, NOT 10–60s
           return; 
@@ -287,8 +326,10 @@ export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
                 backgroundTimestampRef.current = null;
                 if (encryptionService.ready && elapsed <= 60) return; // quick return, still unlocked
             }
-            // Otherwise keys are (or should be) wiped → ensure lock screen shows
-            if (!encryptionService.ready) {
+            // Otherwise keys are (or should be) wiped → ensure lock screen shows. Asked of the database
+            // keys, not the master key: guests, and people entering their 12 words, have none yet, and
+            // every glance at Control Center locked them out of that screen.
+            if (!encryptionService.canOpenJournalSilently) {
             setIsDbReady(false);
             setIsAppLocked(true);
             closeAllSheetsForLock();
@@ -301,17 +342,10 @@ export function useAppLockLifecycle({ setIsDbReady, setIsAppLocked }: Params) {
             BackgroundTimer.clearTimeout(backgroundTimeoutRef.current);
             backgroundTimeoutRef.current = null;
         }
+        standardClose++; // a close still waiting for the last wipe must not shut them under the open app
         if (encryptionService.ready) { backgroundTimestampRef.current = null; return; }
         backgroundTimestampRef.current = null;
-        encryptionService.autoUnlock().then(async (unlocked) => {
-            if (!unlocked) { console.error('❌ [Standard] Auto-unlock failed.'); return; } 
-            await reopenAllMirrors();
-            
-             if (isAuthRef.current && !powerSync.connected) {
-                    await connectAndWatch();
-                }
-            // if (!powerSync.connected) await connectAndWatch();
-        }).catch(e => console.error('❌ [Standard] autoUnlock threw:', e));
+        void keyReturn.start(true); // and again until the Keychain answers (security/keyReturn.ts)
         }
     });
 

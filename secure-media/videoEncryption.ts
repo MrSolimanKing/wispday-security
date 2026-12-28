@@ -37,6 +37,7 @@ export async function encryptVideoFile(
   } = {},
 ): Promise<EncryptedVideoFile> {
   // Same guard as encryptFile(): make sure a wrapping key is in RAM.
+  await encryptionService.waitForWriteKey(); // an account's file waits for the account's key
   if (!encryptionService.getRawKeyBase64()) {
     await encryptionService.getOrGenerateDeviceKey();
   }

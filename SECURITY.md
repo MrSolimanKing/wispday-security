@@ -37,4 +37,5 @@ be announced here.
 ## Supported versions
 
 The code here matches the WispDay iOS version named at the top of the README.
-Fixes are made in the latest app version.
+Fixes are made in the latest app version. Every published version is on the
+[releases page](https://github.com/MrSolimanKing/wispday-security/releases).

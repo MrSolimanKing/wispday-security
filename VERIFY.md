@@ -60,6 +60,8 @@ and the page can't show the entry.
 2. Come back: Face ID is required, and there is no way to use the phone's passcode instead.
 3. Start a screen recording or AirPlay mirroring with WispDay open: the diary is hidden.
 4. Open the app switcher: WispDay shows an opaque cover, not your entry.
+5. **Only if you have your 12 words at hand:** sign out and sign in again. Face ID alone doesn't open the
+   diary; WispDay asks for the 12 words (since 1.6.0).
 
 ---
 

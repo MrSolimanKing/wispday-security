@@ -35,7 +35,12 @@
  *      auto-unlock cannot bypass the unlock step using cached key material
  *      from a previous account on the same device.
  *
- *   4. BACKGROUNDING can wipe keys from RAM.
+ *   4. SIGN-OUT closes the Maximum Security key too (since 1.6.0).
+ *      The Face ID item can't be rewritten at sign-out without a Face ID prompt.
+ *      So the sign-out is counted, and a master key saved before it is ignored
+ *      until the 12 words are entered again (security/vaultSession.ts).
+ *
+ *   5. BACKGROUNDING can wipe keys from RAM.
  *      The hook where the app, on losing foreground, calls
  *      encryptionService.lockMemory() to zero-fill the master key in
  *      memory is shown (commented in production behind the chosen
@@ -153,8 +158,10 @@ export async function unlockEncryption(
  *      ciphertext left on the device, so the removed key protects nothing
  *      it shouldn't, and nothing can read what was just cleared.
  *
- * After this returns, the device holds neither the user's key material nor
- * its encrypted data.
+ * After this returns, the device holds none of the user's encrypted data. In
+ * Standard mode the user's keys are gone. In Maximum Security the Face ID item
+ * stays (it also holds this device's own keys), but its master key is no longer
+ * accepted: Face ID alone can't open the diary again, the 12 words are needed.
  */
 export async function logout(): Promise<LogoutErrorCode> {
   try {
@@ -162,6 +169,10 @@ export async function logout(): Promise<LogoutErrorCode> {
     clearAuthToken();
     sessionFlags.delete('user_data');
     sessionFlags.delete('fresh_login_lock');
+
+    // Before the slow part, so it also counts if the app is closed during the wipe: a master key
+    // in the Face ID item from before this moment is ignored until the 12 words are entered.
+    encryptionService.retireVaultMasterKey();
 
     // 2. Clear encrypted local data and any plaintext that touched disk.
     await encryptedStore.disconnectAndClear();   // [app boundary]
@@ -204,6 +215,7 @@ export async function softLogout(preserveLocalData = false): Promise<void> {
     clearAuthToken();
     sessionFlags.delete('user_data');
     sessionFlags.delete('fresh_login_lock');
+    if (!preserveLocalData) encryptionService.retireVaultMasterKey();
 
     if (preserveLocalData) {
       await encryptedStore.disconnect();          // keep local ciphertext

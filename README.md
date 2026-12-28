@@ -3,6 +3,8 @@
 
 [![Download on the App Store](https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg)](https://apps.apple.com/us/app/wispday-private-daily-diary/id6765516524)
 
+[![Release](https://img.shields.io/github/v/release/MrSolimanKing/wispday-security?label=release)](https://github.com/MrSolimanKing/wispday-security/releases)
+
 
 This repository contains the client-side security layer of **WispDay**, an
 end-to-end encrypted journal app. It is published so the app's encryption
@@ -31,7 +33,7 @@ intentionally excluded — they are not needed to verify how data is protected.
 > file line for line. Every other file is published in full, as it ships,
 > including `EncryptionMiddleware.ts`, the cryptographic core.
 >
-> **Matches:** WispDay 1.5.0 (iOS), December 2026. See
+> **Matches:** WispDay 1.7.0 (iOS), December 2026. See
 > [Security updates](#security-updates) for what changed in each release.
 >
 > **Not published:** the native (Swift) media code — the image decryptor, the
@@ -39,6 +41,20 @@ intentionally excluded — they are not needed to verify how data is protected.
 > AES-GCM keys and per-file DEKs described here. The chunked format itself is
 > published with an executable reference in [`wdc2/`](wdc2/). See
 > [Native code](#native-code-not-published).
+
+## Versions
+
+Each release has the number of the WispDay iOS version it matches. Pick the one that matches your app
+(the version is in the More tab) to read exactly that code.
+
+| Release | WispDay | Security notes |
+| --- | --- | --- |
+| [v1.7.0](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.7.0) | 1.7.0, December 2026 | Two advisories: saves without the key (1.7.0), sign-out in Maximum Security (1.6.0) |
+| [v1.5.0](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.5.0) | 1.5.0, December 2026 | Locked Collections, Share as Link, spec and test vectors |
+| [v1.0.1](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.0.1) | 1.0.1, November 2026 | One advisory: readable copy of the recovery phrase in Maximum Security |
+
+WispDay 1.6.0 had no release of its own here; its changes are in v1.7.0. All changes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -49,7 +65,8 @@ intentionally excluded — they are not needed to verify how data is protected.
 2. The key that protects that content is derived from a recovery phrase the
    user holds. The server never receives the key or the phrase.
 3. When the app is locked or the user logs out, the key is removed from memory,
-   and on logout the encrypted local data is cleared as well.
+   and on logout the encrypted local data is cleared as well. After a logout in
+   Maximum Security, the 12 words are needed again.
 
 This repository lets you check claims **1** and **3** directly in code. Claim
 **2**'s client half (derivation, storage, the fact that only ciphertext and a
@@ -161,6 +178,8 @@ code but is not a separately user-selectable mode.
 | `crypto/sealedBox.ts` | Sealed box (X25519 + HKDF + AES-256-GCM) used by the write-only Siri / Share inbox. |
 | `share-inbox/inboxKeys.ts` | Derives the inbox key pair from the master key (or device key for guests); never stored. |
 | `security/icloudKeyBackup.ts` | Optional iCloud Keychain backup of the 12 words: verified read-back, checked against the verifier, removed before Maximum Security. |
+| `security/vaultSession.ts` | Maximum Security after a sign-out: whether the key in the Face ID item may still open the diary, or the 12 words are needed. |
+| `security/keyReturn.ts`, `keyReturnApp.ts`, `appInFront.ts` | Standard mode: brings the wiped keys back when the app returns, and keeps trying until the Keychain answers. Never in Maximum Security. |
 | `security/secureClipboard.ts` | Recovery words and codes are copied as local-only clipboard items that expire. |
 | `security/MaxSecurityShieldHost.tsx` | Maximum Security shield: hides the diary during screen recording or mirroring, blocks third-party keyboards, opaque app-switcher cover, screenshot warning. |
 | `secure-media/audioEncryption.ts` | Audio files: fresh DEK, streamed into WDC2 natively, never through JavaScript memory. |
@@ -185,7 +204,9 @@ Following a single entry through the published code:
 1. **Write.** The user saves an entry. In `ItemsContext.tsx → addItem`, the
    sensitive fields (content, notes, categories) are passed through
    `encryptionService.encrypt()` **before** the row is written; the exact
-   expressions are in the excerpt. Non-content metadata (timestamp, mood,
+   expressions are in the excerpt. If the account's key isn't in memory, the save
+   waits for it and stops if it doesn't come; nothing is stored readable instead
+   (since 1.7.0). Non-content metadata (timestamp, mood,
    starred) is stored in clear so the app can sort and filter without a key.
 
 2. **At rest.** The row lands in a SQLCipher-encrypted database opened in
@@ -212,8 +233,9 @@ Following a single entry through the published code:
 6. **Lock / logout.** On background, `useAppLockLifecycle.ts` calls
    `encryptionService.lockMemory()` to zero-fill the master key in RAM. On
    logout, `AuthProvider.tsx` clears the encrypted databases and then calls
-   `resetDevice()` to remove the key material. Either way, the key does not
-   outlive the session.
+   `resetDevice()` to remove the key material. In Maximum Security the Face ID
+   item stays, but its master key is no longer accepted
+   (`security/vaultSession.ts`). Either way, the key can't open a new session.
 
 ---
 
@@ -323,8 +345,23 @@ Maximum Security exists for.
 
 ## Security updates
 
-Full details, including a security advisory for Maximum Security, are in
+Full details, including the security advisories, are in
 [CHANGELOG.md](CHANGELOG.md).
+
+### December 2026 (1.7.0)
+
+- **Never saved without the key (advisory).** If the Keychain refused the key when the
+  app returned, something saved in that moment could be stored without end-to-end
+  encryption. Now the save waits for the key or stops, and the app keeps asking
+  until the Keychain answers.
+- **Habit reminders** don't show the habit's name in Maximum Security.
+
+### December 2026 (1.6.0)
+
+- **Signing out in Maximum Security needs the 12 words again (advisory).** Before, Face ID
+  alone could reopen the diary after signing in with the same account.
+- **New encrypted data:** Live Photo videos, cards for songs, podcasts, workouts and
+  people, and words found in handwriting.
 
 ### December 2026 (1.5.0)
 

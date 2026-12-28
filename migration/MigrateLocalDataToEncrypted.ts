@@ -90,6 +90,31 @@ export const migrateLocalDataToEncrypted = async () => {
                   const newPlaceData = migrateText(m.placeData);
                   if (newPlaceData !== m.placeData) next = { ...next, placeData: newPlaceData };
                 }
+                // A Live Photo's video: its DEK, like a drawing's strokes.
+                if (m.live?.encryptedDek && m.live?.dekIv && m.live?.dekTag) {
+                  const liveDek = encryptionService.unwrapDEK(m.live.encryptedDek, m.live.dekIv, m.live.dekTag);
+                  if (liveDek) {
+                    const w = encryptionService.wrapDEK(liveDek);
+                    if (w) next = { ...next, live: { ...m.live, encryptedDek: w.encrypted_dek, dekIv: w.dek_iv, dekTag: w.dek_tag } };
+                  }
+                }
+                // Suggestion cards: their data (guest = plain JSON) and their pictures' DEKs.
+                if (typeof m.cardData === 'string' && m.cardData) {
+                  const newCardData = migrateText(m.cardData);
+                  if (newCardData !== m.cardData) next = { ...next, cardData: newCardData };
+                }
+                if (Array.isArray(m.cardImages) && m.cardImages.length) {
+                  next = {
+                    ...next,
+                    cardImages: m.cardImages.map((im: any) => {
+                      if (!im?.encryptedDek || !im?.dekIv || !im?.dekTag) return im;
+                      const dek = encryptionService.unwrapDEK(im.encryptedDek, im.dekIv, im.dekTag);
+                      if (!dek) return im;
+                      const w = encryptionService.wrapDEK(dek);
+                      return w ? { ...im, encryptedDek: w.encrypted_dek, dekIv: w.dek_iv, dekTag: w.dek_tag } : im;
+                    }),
+                  };
+                }
                 if (typeof m.encName === 'string' && m.encName) {
                   const newEncName = migrateText(m.encName);
                   if (newEncName !== m.encName) next = { ...next, encName: newEncName };

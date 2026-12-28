@@ -1,6 +1,6 @@
 {
   "name": "wispday-security",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "description": "Reference subset of WispDay's dependencies - the packages used by the published security layer only. This is NOT a buildable standalone project; the full app depends on many more packages. Listed here so the cryptographic and storage dependencies (and their exact versions) can be verified.",
   "private": true,
   "scripts": {

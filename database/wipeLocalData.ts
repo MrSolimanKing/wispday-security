@@ -61,6 +61,7 @@ async function deleteAccountDbFiles(): Promise<number> {
 
 function clearStores() {
   try { createMMKV({ id: 'upload-queue-storage' }).clearAll(); } catch {}
+  try { require('../drawing/inkRatio').clearInkRatios(); } catch {}
   try { createMMKV({ id: 'sync_state' }).remove('has_ever_synced'); } catch {}
   try { createMMKV({ id: 'db_settings' }).remove('heal_null_media_uris_last_run'); } catch {}
   // Clear all account-scoped locked-collection & feed caches so a new account on this phone never inherits them.

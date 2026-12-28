@@ -89,6 +89,36 @@ export interface BackupDrawingRef {
   missingReason?: string;
 }
 
+/** A suggestion card's picture (art, icon, photo…), decrypted into the backup (sealed in a password backup). */
+export interface BackupCardImage {
+  ref: string;
+  /** Path inside the zip (cards/<mediaId>-<n>.bin(.wdb)), or null if it couldn't be read. */
+  file: string | null;
+}
+
+/**
+ * A suggestion card (src/cards). The media itself is its poster picture (kind 'image'), so app
+ * versions that don't know cards restore it as a photo. `data` is the card's readable content.
+ */
+export interface BackupCard {
+  data: Record<string, any>;
+  images?: BackupCardImage[];
+}
+
+/** A Live Photo's short video (src/livePhotos), a companion file like a drawing's strokes. */
+export interface BackupLive {
+  id: string;
+  /** Plain .mov/.mp4, or the app's own encrypted .wdc2 file (password backups, with `key`). null = unavailable. */
+  file: string | null;
+  missingReason?: string;
+  encFormat?: 'wdc2';
+  /** Raw key (base64) of the .wdc2 file. Only ever inside a SEALED entries file. */
+  key?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+}
+
 export interface BackupMedia {
   id: string; // the media id in the app that made the backup
   kind: BackupMediaKind;
@@ -114,6 +144,12 @@ export interface BackupMedia {
   key?: string;
   /** Where it shows in the text (src/inlineMedia): after the text's N-th line; absent = gallery. */
   placedAfter?: number;
+  /** Inside that paragraph: "<placedAfter>:<characters>" (src/inlineMedia/insideParagraph.ts). Older readers ignore it. */
+  placedIn?: string;
+  /** Suggestion card (kind 'image' = its poster). Older apps ignore this and restore the poster as a photo. */
+  card?: BackupCard;
+  /** Live Photo video. Older apps ignore this and restore the still photo. */
+  live?: BackupLive;
 }
 
 /** A place added to an entry like a photo (a map card, src/inlineMedia/placeMedia.ts). Readable only inside the backup. */
@@ -121,6 +157,8 @@ export interface BackupPlace {
   id: string;
   location: Record<string, any>;
   placedAfter?: number;
+  /** Inside that paragraph: "<placedAfter>:<characters>" (src/inlineMedia/insideParagraph.ts). Older readers ignore it. */
+  placedIn?: string;
 }
 
 export interface BackupReply {
@@ -246,6 +284,8 @@ export const mediaPath = (kind: BackupMediaKind, id: string, sealed: boolean) =>
   `${MEDIA_FOLDER[kind]}/${id}${MEDIA_EXT[kind]}${sealed ? SEALED_SUFFIX : ''}`;
 export const drawingPath = (id: string, sealed: boolean) =>
   `drawings/${id}.bin${sealed ? SEALED_SUFFIX : ''}`;
+export const cardImagePath = (mediaId: string, n: number, sealed: boolean) =>
+  `cards/${mediaId}-${n}.bin${sealed ? SEALED_SUFFIX : ''}`;
 /** Videos / PDFs / files: plain file with its real extension, or the app's encrypted .wdc2 file. */
 export const fileMediaPath = (kind: BackupMediaKind, id: string, ext: string) => `${MEDIA_FOLDER[kind]}/${id}${ext}`;
 export const entriesChunkPath = (i: number, sealed: boolean) => `entries/${String(i).padStart(3, '0')}.json${sealed ? SEALED_SUFFIX : ''}`;

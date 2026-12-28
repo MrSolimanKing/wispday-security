@@ -21,6 +21,7 @@ export type EncryptedAudioFile = {
  * Errors keep their code: AUDIO_TOO_LARGE, AUDIO_UNSUPPORTED, AUDIO_CONVERSION_FAILED, DEK_WRAP_FAILED.
  */
 export async function encryptAudioFile(sourceUri: string, destinationPath: string): Promise<EncryptedAudioFile> {
+  await encryptionService.waitForWriteKey(); // an account's file waits for the account's key
   if (!encryptionService.getRawKeyBase64()) {
     await encryptionService.getOrGenerateDeviceKey();
   }

@@ -23,6 +23,7 @@ export async function encryptDocumentFile(
   destinationPath: string,
   opts: { deleteSource?: boolean } = {},
 ): Promise<EncryptedDocumentFile> {
+  await encryptionService.waitForWriteKey(); // an account's file waits for the account's key
   if (!encryptionService.getRawKeyBase64()) {
     await encryptionService.getOrGenerateDeviceKey();
   }

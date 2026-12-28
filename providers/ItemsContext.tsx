@@ -116,8 +116,17 @@ interface EncryptedUploadEntry {
 export async function addItem(item: PlainItemInput): Promise<void> {
   // Sensitive text fields go through encrypt() before the row is persisted.
   // These are the app's actual expressions: encrypt() returns the
-  // `iv:tag:ciphertext` bundle, and the field falls back to its input if
-  // encrypt() returns null.
+  // `iv:tag:ciphertext` bundle. It returns null only where there is no account
+  // key at all (guests, or before encryption is set up), and the field is then
+  // stored as it is, inside the SQLCipher database.
+  //
+  // For a signed-in account whose key isn't in memory at that moment, encrypt()
+  // THROWS (since 1.7.0), so the fallback can't be reached: the save waits for
+  // the key first, and stops if it doesn't come. The text stays in the editor.
+  if (encryptionService.accountKeyMissing() && !(await encryptionService.waitForWriteKey(10_000))) {
+    throw new Error('ACCOUNT_KEY_MISSING');
+  }
+
   const encryptedContent = encryptionService.encrypt(item.content) || item.content;
 
   const encryptedNotes = item.notes

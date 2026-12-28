@@ -1,6 +1,6 @@
 # WispDay Security Specification
 
-**Version:** app 1.5.0 (iOS), December 2026 · **Status:** describes shipped behaviour
+**Version:** app 1.7.0 (iOS), December 2026 · **Status:** describes shipped behaviour
 
 This is the short, complete description of how WispDay protects a diary. The code in
 this repository implements it, the vectors in [`test-vectors/`](test-vectors/) prove the
@@ -40,6 +40,9 @@ rejected before any plaintext is returned.
 | --- | --- |
 | **Entry text and other text fields** | `base64(iv) : base64(tag) : base64(ciphertext)`, AES-128-GCM with the master key |
 | **Photos, voice memos, drawings** | AES-128-GCM with the file's DEK; iv and tag stored beside the file (hex) |
+| **Live Photos** | The photo as above; its short video is a second file (WDC2) with its own DEK |
+| **Cards** (songs, podcasts, workouts, steps, moods, people) | The content is JSON encrypted like entry text; the card's pictures are encrypted like photos, each with its own DEK |
+| **Handwriting found in drawings** | `WDT1:iv:tag:ciphertext`: the words are read on the device and encrypted with the drawing's own DEK |
 | **File key envelope** | `encrypted_dek`, `dek_iv`, `dek_tag` (hex): the DEK encrypted with the master key, AES-128-GCM |
 | **Videos, audio files, PDFs** | **WDC2** chunked container: 256 KB chunks, each AES-GCM with its own nonce (`prefix ‖ chunk index ‖ last-chunk flag`) and the 32-byte header as AAD, so chunks can't be swapped, cut or edited. Only the chunks on screen are decrypted, in memory. Spec: [`wdc2/WDC2-FORMAT.md`](wdc2/WDC2-FORMAT.md) |
 | **Voice transcripts** | `WVT1:iv:tag:ciphertext`, encrypted with the voice memo's own DEK |
@@ -70,7 +73,16 @@ dropped; the lock screen replaces the app and open sheets close; the search mirr
 and its key evicted from SQLCipher; sync stops; decrypted-text caches are cleared. The main
 database stays open, but its content is encrypted with the wiped master key.
 
-**On sign-out:** the local databases, caches and decrypted files are deleted.
+**On sign-out:** the local databases, caches and decrypted files are deleted, and in Standard mode the
+keys. In Maximum Security the Face ID item stays, because it also holds this device's own database keys
+and can't be rewritten without a Face ID prompt. Instead, sign-outs are counted: a master key saved before
+the last sign-out is ignored, so **the 12 words are needed to open the diary again on that device**; Face ID
+alone isn't enough (since 1.6.0, `security/vaultSession.ts`). Someone who signs out can also choose to turn
+Maximum Security off; the account key and the 12 words are never written to standard storage on the way.
+
+**Never saved without the key (since 1.7.0):** if a signed-in account's master key isn't in memory at the
+moment of saving, the app waits for it, and stops the save if it doesn't come. `encrypt()` throws instead of
+letting anything be stored readable, and a file key is never wrapped with the device's guest key instead.
 
 **On reinstall:** iOS keeps Keychain items after an app is deleted, so WispDay detects a reinstall and deletes every stale key before anything opens
 (`utils/FreshInstallGuard.ts`).
@@ -82,16 +94,19 @@ database stays open, but its content is encrypted with the wiped master key.
 | The server **can't** read | The server **can** see |
 | --- | --- |
 | Entry text, notes, tags, voice transcripts | The account email, IP addresses and when the account syncs |
-| Photos, videos, voice memos, audio, drawings, PDFs, file names | Entry dates and times, starred flag, mood number and intensity, font choice |
+| Photos, videos, Live Photos, voice memos, audio, drawings, PDFs, file names; what's on a card; words read from handwriting | Entry dates and times, starred flag, mood number and intensity, font choice |
 | Places (location is encrypted) | Weather on an entry (sky and temperature only, never a position) |
 | Habit and goal names, descriptions, "why", milestone titles, daily habit notes | Habit icon, colour, schedule, reminder times and completion dates; goal status, deadlines, progress, priority and tags |
 | Collection names and descriptions; anything in a Locked Collection | Collection icon and colour; which entries belong to which collection |
 | Shared entries (the key stays after `#`, which browsers never send) | That a share exists, its expiry and view count |
-| The 12 words, the master key, any key | Media type, size, duration and page count; the wrapped (useless) file keys; the verifier |
+| The 12 words, the master key, any key | Media type (also that something is a card or a Live Photo, but not which kind of card), size, dimensions, duration, page count and file ending; where in the entry a photo stands (paragraph and character number); the wrapped (useless) file keys; the verifier |
 
 Weather lookups go through WispDay's server, which rounds the position to about 1 km,
 doesn't store or log it, and asks MET Norway, so MET Norway never sees the user's IP.
 Apple services (Maps place names, dictation, Siri) follow Apple's own privacy terms.
+To draw a music or podcast card from a shared link, the phone looks up that one link with Apple or
+Spotify directly; WispDay's server isn't involved, and the entry is never sent. Workouts, steps and
+moods are read from Apple Health on the phone, only the ones the user picks, and WispDay never writes to Health.
 
 ---
 

@@ -86,7 +86,7 @@ The middleware deletes the MASTER_KEY from standard storage.
 
 The Biometric Bundle is left untouched. * Why? Attempting to edit the bundle during logout would trigger a Face ID prompt and crash the app in the background.
 
-Is it secure? Yes. Because the database files are physically destroyed in step 1, the old Master Key left inside the Face ID bundle is rendered completely useless (there is zero data left on the device for it to decrypt).
+The old Master Key inside it is NOT harmless by itself: after signing in again it could open the account with Face ID alone, and entries written in between were encrypted with it. So each sign-out is counted (retireVaultMasterKey) and a Master Key from before the last sign-out is ignored (security/vaultSession.ts). It is overwritten when the 12 words are entered.
 
 The immortal Device Key inside that bundle is preserved safely for the next user. When a new user logs in, persistKey simply overwrites the old bundle.
 
@@ -127,6 +127,7 @@ import { Buffer as NitroBuffer } from 'react-native-nitro-buffer';
 import fs, { Paths } from 'react-native-nitro-file-system';
 import { appStorage } from '../storage/AppStorage';
 import { launchKeychain } from '../startup/launchKeychain';
+import { decideVaultSession, masterKeyStillValid } from '../security/vaultSession';
 import { FAST_KEYS_SLOT, deleteFastKeys, forgetFastKeysInMemory, seedFastKeys } from '../database/fastDbKeys';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -150,6 +151,8 @@ type ProgressCallback = (progress: number) => void;
 const securityStorage    = createMMKV({ id: 'security_settings' });
 // const MMKV_BIOMETRIC_KEY = 'max_security_enabled';
 const MMKV_BIOMETRIC_KEY = 'vault_key_binding_enabled';
+/** How many sign-outs this phone has seen (a number only). See security/vaultSession.ts. */
+const MMKV_SIGN_OUTS = 'vault_sign_outs';
  
 const STORAGE_KEYS = {
   DEVICE_DB_KEY: 'app_local_device_key_v1',
@@ -177,6 +180,8 @@ interface BundledKeys {
   deviceKey: string;
   masterKey: string | null;
   mirrorKey?: string; 
+  /** Sign-out count when this was written; missing (older bundles) = 0. */
+  epoch?: number;
 }
 
 function parseBundledKeys(raw: string | null): BundledKeys | null {
@@ -190,6 +195,17 @@ function parseBundledKeys(raw: string | null): BundledKeys | null {
   }
 }
 
+function signOutCount(): number {
+  try { return securityStorage.getNumber(MMKV_SIGN_OUTS) ?? 0; } catch { return 0; }
+}
+
+/** The bundle as it may be used now: a master key from before the last sign-out is left out. */
+function parseUsableBundle(raw: string | null): BundledKeys | null {
+  const bundled = parseBundledKeys(raw);
+  if (!bundled?.masterKey || masterKeyStillValid(bundled.epoch, signOutCount())) return bundled;
+  return { ...bundled, masterKey: null };
+}
+
 interface InitResult {
   success: boolean;
   verifier?: string;
@@ -198,6 +214,9 @@ interface InitResult {
 }
 
 // ─── Main class ───────────────────────────────────────────────────────────────
+/** Thrown instead of saving anything while an account's master key isn't in memory. */
+export const ACCOUNT_KEY_MISSING = 'ACCOUNT_KEY_MISSING';
+
 class EncryptionService {
   private key: Buffer | null = null;
   private isReady: boolean = false;
@@ -234,6 +253,15 @@ class EncryptionService {
 
 
   private keyListeners = new Set<() => void>();
+
+  /**
+   * What the last look for the account's master key found. 'missing' = the Keychain says there is none;
+   * null = not asked since the last wipe, or it refused (a Mac behind its login screen). Only 'missing' is final.
+   */
+  private masterKeyRead: 'found' | 'missing' | null = null;
+  private wipes = 0;
+  private keyReturn: (() => Promise<unknown>) | null = null;
+  private waitingListeners = new Set<() => void>();
 
 
   /**
@@ -277,7 +305,7 @@ class EncryptionService {
         try {
           const bundledRaw = await SecureStore.getItemAsync(STORAGE_KEYS.BUNDLED_KEY);
           if (bundledRaw) {
-            const bundled = parseBundledKeys(bundledRaw);
+            const bundled = parseUsableBundle(bundledRaw);
             if (bundled?.masterKey) return true;
           }
         } catch (error) {
@@ -327,7 +355,7 @@ class EncryptionService {
         //     face or fingerprint). That invalidation is permanent.
         const bundledRaw = await SecureStore.getItemAsync(STORAGE_KEYS.BUNDLED_KEY);
 
-        const bundled = parseBundledKeys(bundledRaw);
+        const bundled = parseUsableBundle(bundledRaw);
         if (bundled) {
             this.extractedDeviceKey = bundled.deviceKey;
             if (bundled.masterKey) {
@@ -866,6 +894,7 @@ class EncryptionService {
       await SecureStore.deleteItemAsync(STORAGE_KEYS.DEVICE_DB_KEY).catch(() => {});
 
       // Guest-with-vault: Face ID succeeded, device key present, no master key yet.
+      this.masterKeyRead = bundled.masterKey ? 'found' : 'missing';
       if (!bundled.masterKey) {
         this.biometricBundleLoaded = true;
         console.log('🔑 [Encryption] Vault guest unlocked (no master key yet).');
@@ -893,7 +922,7 @@ class EncryptionService {
     } else {
       // Standard mode: ensure device key is in RAM (needed for guests + mirror).
       await this.getOrGenerateDeviceKey();
-      const storedKey = await this.loadKeyFromDevice();
+      const storedKey = await this.loadKeyFromDevice(true);
 
       if (storedKey) {
         this.key = storedKey;
@@ -938,6 +967,16 @@ class EncryptionService {
   public async tryUnlock(): Promise<'success' | 'locked_out' | 'invalidated' | 'failed'> {
     const ok = await this.autoUnlock();
     if (ok) return 'success';
+    // Signed in, 12 words not entered yet: autoUnlock refuses without asking for Face ID, and the lock
+    // screen could never be left. Face ID opens the phone's databases; the words come next.
+    if (this.isBiometricProtectionEnabled() && appStorage.getBoolean('fresh_login_lock')) {
+      const bundled = await this.loadBiometricBundleOnce();
+      if (bundled?.deviceKey) {
+        this.notifyKeyChange();
+        return 'success';
+      }
+      this.deviceKeyPromise = null;
+    }
     const kind = this.getLastFailureKind();
     if (kind === 'auth_unavailable') return 'locked_out';
     if (kind === 'invalidated')      return 'invalidated';
@@ -954,6 +993,7 @@ class EncryptionService {
       deviceKey: current.deviceKey,
       masterKey: current.masterKey ?? (this.key ? this.key.toString('base64') : null),
       mirrorKey,
+      epoch: signOutCount(),
     };
     await SecureStore.setItemAsync(STORAGE_KEYS.BUNDLED_KEY, JSON.stringify(merged), {
       keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
@@ -964,7 +1004,11 @@ class EncryptionService {
   }
  
 
-  public async setKeyProtection(requireBiometric: boolean): Promise<void> {
+  /**
+   * `forgetMasterKey` (turning Maximum Security off while signing out): only the phone's own keys move to
+   * standard storage. The account's key and its 12 words are never written there, not even for a moment.
+   */
+  public async setKeyProtection(requireBiometric: boolean, opts?: { forgetMasterKey?: boolean }): Promise<void> {
     console.log(`🔐 [Encryption] Migrating keys → biometric: ${requireBiometric}`);
     // 1.5.0: the fast database keys (Standard mode only) go first, in BOTH directions, before
     // anything else changes. Losing them only costs speed; they are re-derived in Standard mode.
@@ -976,7 +1020,7 @@ class EncryptionService {
     let deviceKey = this.extractedDeviceKey || await SecureStore.getItemAsync(STORAGE_KEYS.DEVICE_DB_KEY);
     if (!deviceKey) {
       const bundledRaw = await SecureStore.getItemAsync(STORAGE_KEYS.BUNDLED_KEY);
-      const bundled    = parseBundledKeys(bundledRaw);
+      const bundled    = parseUsableBundle(bundledRaw);
       deviceKey        = bundled?.deviceKey ?? null;
       // Rescue the master key into RAM while the bundle is open (avoids a 2nd prompt).
       if (bundled?.masterKey && !this.key) {
@@ -986,7 +1030,7 @@ class EncryptionService {
     }
     if (!deviceKey) throw new Error('[Encryption] Device key not found.');
 
-    const masterKeyB64 = isGuest ? null : this.key!.toString('base64');
+    const masterKeyB64 = isGuest || opts?.forgetMasterKey ? null : this.key!.toString('base64');
 
 
     const mirrorKey = this.extractedMirrorKey
@@ -1009,7 +1053,7 @@ class EncryptionService {
       //   requireAuthentication: true,
       // });
 
-      const bundle: BundledKeys = { deviceKey, masterKey: masterKeyB64, mirrorKey };  // ← add mirrorKey
+      const bundle: BundledKeys = { deviceKey, masterKey: masterKeyB64, mirrorKey, epoch: signOutCount() };  // ← add mirrorKey
       await SecureStore.setItemAsync(STORAGE_KEYS.BUNDLED_KEY, JSON.stringify(bundle), {
         keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
         requireAuthentication: true,
@@ -1102,7 +1146,7 @@ class EncryptionService {
       //    Maximum Security had removed the plain copy. (Write only; nothing is deleted.)
       try {
         const hasPlain = await SecureStore.getItemAsync(STORAGE_KEYS.MNEMONIC).catch(() => null);
-        const words = hasPlain ? null : this.mnemonicFromMasterKey();
+        const words = hasPlain || opts?.forgetMasterKey ? null : this.mnemonicFromMasterKey();
         if (words) {
           await SecureStore.setItemAsync(STORAGE_KEYS.MNEMONIC, words, {
             keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
@@ -1213,6 +1257,7 @@ class EncryptionService {
           deviceKey,
           masterKey: keyBuffer.toString('base64'),
           ...(mirrorKey ? { mirrorKey } : {}),
+          epoch: signOutCount(),
         };
         await SecureStore.setItemAsync(STORAGE_KEYS.BUNDLED_KEY, JSON.stringify(bundle), {
           keychainAccessible:    SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
@@ -1239,12 +1284,15 @@ class EncryptionService {
     }
   }  
 
-  private async loadKeyFromDevice(): Promise<Buffer | null> {
+  private async loadKeyFromDevice(note = false): Promise<Buffer | null> {
     try {
       const keyBase64 = await SecureStore.getItemAsync(STORAGE_KEYS.MASTER_KEY);
+      if (note) this.masterKeyRead = keyBase64 ? 'found' : 'missing';
       if (!keyBase64) return null;
       return Buffer.from(keyBase64, 'base64');
     } catch (error) {
+      // Refused is not the same as "there is none": the key is still in the Keychain.
+      if (note) this.masterKeyRead = null;
       return null;
     }
   }
@@ -1256,6 +1304,29 @@ class EncryptionService {
   //   ]).catch(() => {});
   //   this.cleanup();
   // }
+
+/**
+   * Sign-out: from now on the master key in the Face ID bundle belongs to a closed session and is ignored
+   * until the 12 words (or a new key) are saved again. Nothing is deleted: the device and database keys
+   * in the same bundle stay in use. Instant, no Face ID.
+   */
+public retireVaultMasterKey(): void {
+    try { securityStorage.set(MMKV_SIGN_OUTS, signOutCount() + 1); } catch (e) { console.warn('[Encryption] sign-out not counted', e); }
+  }
+
+  /**
+   * Maximum Security, after Face ID, for a signed-in account: open the diary ('ready'), ask for the 12
+   * words ('words'), or neither because the keys were wiped again meanwhile ('locked').
+   */
+public vaultSessionState(verifier?: string | null): 'ready' | 'words' | 'locked' {
+    if (!this.canOpenJournalSilently) return 'locked';
+    const hasMasterKey = this.hasUnlockedMasterKey;
+    return decideVaultSession({
+      fresh: appStorage.getBoolean('fresh_login_lock') === true,
+      hasMasterKey,
+      opensVerifier: hasMasterKey && verifier ? this.decrypt(verifier) === VERIFICATION_PHRASE : null,
+    });
+  }
 
 public async resetDevice(): Promise<void> {
     console.log('🧹 [Encryption] Wiping mortal user keys...');
@@ -1424,9 +1495,91 @@ public async resetDevice(): Promise<void> {
     return !!this.key && this.isReady;
   }
 
-  // ─── Text encryption (UNCHANGED) ──────────────────────────────────────────
+  // ─── Never save without the account's key ─────────────────────────────────
 
+  /** The signed-in, encrypted account, or null (guest, encryption not set up yet, 12 words not entered yet). */
+  private encryptedAccount(): string | null {
+    try {
+      if (!appStorage.getString('auth_token') || appStorage.getBoolean('fresh_login_lock')) return null;
+      const user = JSON.parse(appStorage.getString('user_data') || 'null');
+      return user?.is_encrypted === true ? String(user.id ?? 'account') : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * An account is signed in, but its master key isn't in memory: locked, or not read back yet. The guest key
+   * (this device only) must not stand in for it, and nothing may be saved in plain. False for guests, and when
+   * the Keychain really has no master key (then as before: nobody is kept from writing for good).
+   */
+  public accountKeyMissing(): boolean {
+    if (this.key) return false;
+    if (this.masterKeyRead === 'missing') return false;
+    return this.encryptedAccount() !== null;
+  }
+
+  /** Right before something is saved. Throws: the save must stop, never go on unencrypted. */
+  public assertCanWrite(): void {
+    if (this.accountKeyMissing()) throw new Error(ACCOUNT_KEY_MISSING);
+  }
+
+  /**
+   * Waits until this account can save (at once when it can, always for guests). Without `timeoutMs` it waits as
+   * long as it takes: what is being saved stays in memory. true = go on, false = not in time.
+   * Throws when the account was signed out meanwhile: its words must not end up in another one.
+   */
+  public async waitForWriteKey(timeoutMs?: number): Promise<boolean> {
+    if (!this.accountKeyMissing()) return true;
+    const owner = this.encryptedAccount();
+    const back = this.askForKeys();
+    const arrived = await new Promise<boolean>((resolve, reject) => {
+      const stop = () => { off(); clearInterval(poll); clearTimeout(slow); if (late) clearTimeout(late); };
+      const check = () => {
+        if (this.accountKeyMissing() && this.encryptedAccount() === owner) return;
+        stop();
+        if (this.encryptedAccount() === owner) resolve(true); else reject(new Error('ACCOUNT_CHANGED'));
+      };
+      const off = this.onKeyChange(check);
+      const poll = setInterval(() => { void this.askForKeys(); check(); }, 2_000);
+      const slow = setTimeout(() => this.waitingListeners.forEach((cb) => { try { cb(); } catch {} }), 1_500);
+      const late = timeoutMs == null ? null : setTimeout(() => { stop(); resolve(false); }, timeoutMs);
+    });
+    // The databases reopen right after the keys: let them, but never wait for it for long.
+    if (arrived) await Promise.race([back, new Promise((r) => setTimeout(r, 2_000))]);
+    return arrived;
+  }
+
+  /** How the keys come back in Standard security (security/keyReturn.ts). */
+  public setKeyReturn(fn: () => Promise<unknown>): void { this.keyReturn = fn; }
+  private askForKeys(): Promise<unknown> {
+    if (this.isBiometricProtectionEnabled()) return Promise.resolve(); // never a Face ID nobody asked for
+    try { return Promise.resolve(this.keyReturn?.()).catch(() => {}); } catch { return Promise.resolve(); }
+  }
+  /** Something has been waiting for the key for a moment: time to say so. */
+  public onSaveWaiting(cb: () => void): () => void {
+    this.waitingListeners.add(cb);
+    return () => { this.waitingListeners.delete(cb); };
+  }
+
+  /** Standard security, keys that belong in memory are gone (account or guest). */
+  public get keysShouldReturn(): boolean {
+    if (this.isBiometricProtectionEnabled() || appStorage.getBoolean('fresh_login_lock')) return false;
+    return this.accountKeyMissing() || (!this.key && !this.extractedDeviceKey);
+  }
+  /** Changes with every wipe. */
+  public get wipeCount(): number { return this.wipes; }
+
+  // ─── Text encryption ──────────────────────────────────────────────────────
+
+  /** encrypt(), for places where "no" already means "don't store it". */
+  public encryptOrNull(text: string): string | null {
+    return this.accountKeyMissing() ? null : this.encrypt(text);
+  }
+
+  /** null = no key at all (guest). Throws when an account's key is missing: callers fall back to plain text. */
   public encrypt(text: string): string | null {
+    this.assertCanWrite();
     // if (!this.isReady || !this.key) return null;
     const encryptionKey = this.key || this.getGuestFallbackKey();
     if (!encryptionKey) return null;
@@ -1541,6 +1694,7 @@ public async resetDevice(): Promise<void> {
 
     // 🟢 THE FIX: If there is no Master Key and no Device Key in RAM (e.g. freshly logged out),
     // aggressively fetch the Device Key back into RAM so the Guest Fallback key can generate.
+    await this.waitForWriteKey(); // an account's file waits for the account's key
     if (!this.key && !this.extractedDeviceKey) {
       await this.getOrGenerateDeviceKey();
     }
@@ -1888,6 +2042,7 @@ public async resetDevice(): Promise<void> {
   // }
 
   public wrapDEK(dek: Buffer): { encrypted_dek: string; dek_iv: string; dek_tag: string } | null {
+    if (this.accountKeyMissing()) return null; // never this device's guest key for an account's file
     // ⚡ FIX: Fallback to the Guest Key
     const wrappingKey = this.key || this.getGuestFallbackKey();
     if (!wrappingKey) return null;
@@ -1997,6 +2152,8 @@ public async resetDevice(): Promise<void> {
     this.biometricBundleLoaded  = false;
     this.biometricBundlePromise = null; // 🛡️ clear any in-flight prompt so the next unlock starts clean
     this.isReady                = false;
+    this.masterKeyRead          = null;
+    this.wipes++;
     this.notifyKeyChange(); 
     console.log('🔒 [Encryption] Master and Device keys wiped from memory');
   }
@@ -2060,6 +2217,7 @@ public async resetDevice(): Promise<void> {
     this.deviceKeyPromise      = null;
     this.biometricBundleLoaded = false;
     this.isReady               = false;
+    this.masterKeyRead         = null;
   }
 }
 
