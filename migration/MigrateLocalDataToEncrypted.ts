@@ -1,6 +1,7 @@
 import { encryptionService } from '../middleware/EncryptionMiddleware';
 import { powerSync } from '../database/AppDatabase';
 import { UploadQueueManager } from '../utils/UploadQueueManager';
+import { safeInserts } from '../saving/entrySafety';
 import { reencryptLocation } from '../utils/location/locationCodec';
 import { isDecryptErrorText } from '../utils/decryptErrorText';
 import { looksLikeEncryptedBundle, safeMigrateField } from '../utils/encryptionSetupGuard';
@@ -14,6 +15,8 @@ export const migrateLocalDataToEncrypted = async () => {
     throw new Error('MASTER_KEY_NOT_LOADED: Cannot migrate guest data without an active master key.');
   }
   await encryptionService.getOrGenerateDeviceKey();
+  // New entries and replies still on their way into the database belong to it too.
+  try { await safeInserts.flush(); } catch (e) { console.warn('[Migration] waiting rows', e); }
 
   try {
     // 1. FETCH ALL DATA FIRST (Read-only, completely safe from crashes)
@@ -32,7 +35,8 @@ export const migrateLocalDataToEncrypted = async () => {
     await powerSync.writeTransaction(async (tx) => {
       
       const dec = (txt: string) => encryptionService.decrypt(txt);
-      const enc = (txt: string) => encryptionService.encrypt(txt);
+      // null = leave this field as it is (it is encrypted before it is sent: outgoingSeal.ts), never stop the whole migration.
+      const enc = (txt: string) => encryptionService.encryptOrNull(txt);
       const migrateText = <T extends string | null | undefined>(txt: T): T =>
         safeMigrateField(txt, dec, enc);
 
@@ -187,11 +191,11 @@ export const migrateLocalDataToEncrypted = async () => {
 
           await tx.execute(
             `UPDATE goals SET 
-              title = ?, description = ?, milestones = ?,
+              title = ?, description = ?, milestones = ?, why_statement = COALESCE(?, why_statement),
               _metadata = ?
              WHERE id = ?`,
             [
-              newTitle, newDesc, newMilestonesStr,
+              newTitle, newDesc, newMilestonesStr, row.why_statement ? migrateText(row.why_statement) : null,
               JSON.stringify({ ...JSON.parse(row._metadata || '{}'), updated_at_ts: Date.now() }),
               row.id
             ]

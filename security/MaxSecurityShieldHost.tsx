@@ -8,6 +8,9 @@ import {
 } from '../../modules/wispday-quick-entry';
 import { audioPlayback } from '../audio/audioPlayback';
 import { isMaxSecurityActive } from './secureClipboard';
+import { hideNamesInPlannedReminders } from './quietReminders';
+import { cleanReadableLeftoversAtStart } from './readableLeftovers';
+import { onHomeReady } from '../utils/appMilestones';
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -43,6 +46,11 @@ export function MaxSecurityShieldHost() {
 
     syncNative();
     listeners.add(syncNative);
+    cleanReadableLeftoversAtStart();
+    // Reminders planned before Maximum Security was on, or by an older version, still carry names.
+    const quiet = () => { if (isMaxSecurityActive()) void hideNamesInPlannedReminders(); };
+    listeners.add(quiet);
+    onHomeReady(() => setTimeout(quiet, 8_000));
 
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') syncNative();
@@ -73,7 +81,7 @@ export function MaxSecurityShieldHost() {
     });
 
     return () => {
-      listeners.delete(syncNative);
+      listeners.delete(syncNative); listeners.delete(quiet);
       appSub.remove();
       unsubCapture();
       unsubScreenshot();

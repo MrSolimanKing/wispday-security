@@ -3,6 +3,51 @@
 Security-relevant changes to the published WispDay security layer.
 Each entry names the WispDay iOS version that contains it.
 
+## v1.7.1 — December 2026
+
+### Security advisory: some text could reach the server without end-to-end encryption
+
+**What:** Two gaps, both found in our own review of the code.
+
+1. *Guests who signed up.* Habits, goals and collections created before signing up are kept as plain text in the
+   phone's encrypted database. At sign-up they were re-encrypted there, but the list of changes still to be sent kept
+   their first version. So their names and descriptions (also a goal's "why", milestones, and notes on a habit day) were
+   sent once as readable text, and replaced by the encrypted version right after for names and descriptions. A goal's
+   "why" and habit-day notes stayed readable until they were next edited. Diary entries were not part of this: a guest's
+   entries are encrypted with the phone's own key.
+2. *Failed encryption.* If encrypting itself failed although the key was there, the text was stored as it was and could
+   sync that way. We have never seen this happen.
+
+In both cases the text was protected only by HTTPS and access control on the server.
+
+**Who:** 1: people who used WispDay as a guest, created a habit, goal or collection, and then signed up, on 1.7.0 or
+earlier. 2: any signed-in account in theory.
+
+**Fix:** Saving encrypts or stops (`seal()`), and a separate check before every upload makes sure each private field is
+encrypted with the account's key (`database/outgoingSeal.ts`). Tests: `test-vectors/neverPlain.test.ts`.
+
+**Action needed:** Update to 1.7.1.
+
+### Also in this release
+
+- **Nothing written is lost on the way:** new entries, replies and edits are kept in the app's encrypted storage until
+  they are really in the database, also when the app is closed (`saving/safeInserts.ts`).
+- **Signing out** asks first when something on the phone hasn't reached the server yet.
+- **App Lock:** setting up a passcode sends nothing any more. Until 1.7.0, people who gave an optional recovery email had
+  their App Lock passcode sent to the server, so it could be emailed back. It opens the app's lock screen only, never the
+  encryption. Email recovery still works for people who set it up; setting a new passcode on 1.7.1 no longer uses it.
+  Accounts can now use their 12 words instead, checked on the phone.
+- **Readable copies on the phone:** the quick export (JSON / PDF) stayed in the app's Documents folder after sharing. It
+  is now made in a folder iOS doesn't back up and removed after sharing, and older ones are deleted at the next start, with
+  any decrypted temporary file left by an interrupted share (`security/readableLeftovers.ts`).
+- **Goal reminders** no longer show a goal's name in Maximum Security (`security/quietReminders.ts`), like habits.
+- **Error texts never replace real words:** a field that shows "Locked" or "Unreadable" on the phone is left out of every change
+  sent to the server, and isn't saved over the stored text (`database/outgoingSeal.ts`, `utils/decryptErrorText.ts`).
+- **Specification:** the list of what the server can see now names habit units and habit and goal categories. They were always
+  readable there; the list left them out.
+- **Newly published:** `database/outgoingSeal.ts`, `database/ServerConnector.ts`, `saving/`, `utils/encryptionSetupGuard.ts`,
+  `utils/decryptErrorText.ts`.
+
 ## v1.7.0 — December 2026
 
 ### Security advisory: a save without the key could be stored without end-to-end encryption

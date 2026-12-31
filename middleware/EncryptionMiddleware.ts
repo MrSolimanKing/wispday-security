@@ -128,6 +128,7 @@ import fs, { Paths } from 'react-native-nitro-file-system';
 import { appStorage } from '../storage/AppStorage';
 import { launchKeychain } from '../startup/launchKeychain';
 import { decideVaultSession, masterKeyStillValid } from '../security/vaultSession';
+import { looksLikeEncryptedBundle } from '../utils/encryptionSetupGuard';
 import { FAST_KEYS_SLOT, deleteFastKeys, forgetFastKeysInMemory, seedFastKeys } from '../database/fastDbKeys';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -216,6 +217,8 @@ interface InitResult {
 // ─── Main class ───────────────────────────────────────────────────────────────
 /** Thrown instead of saving anything while an account's master key isn't in memory. */
 export const ACCOUNT_KEY_MISSING = 'ACCOUNT_KEY_MISSING';
+/** Thrown when encrypting itself doesn't work: the save stops, the words stay where they were written. */
+export const ENCRYPTION_FAILED = 'ENCRYPTION_FAILED';
 
 class EncryptionService {
   private key: Buffer | null = null;
@@ -1508,6 +1511,9 @@ public async resetDevice(): Promise<void> {
     }
   }
 
+  /** The signed-in, encrypted account's id, or null. */
+  public get signedInAccount(): string | null { return this.encryptedAccount(); }
+
   /**
    * An account is signed in, but its master key isn't in memory: locked, or not read back yet. The guest key
    * (this device only) must not stand in for it, and nothing may be saved in plain. False for guests, and when
@@ -1572,29 +1578,74 @@ public async resetDevice(): Promise<void> {
 
   // ─── Text encryption ──────────────────────────────────────────────────────
 
-  /** encrypt(), for places where "no" already means "don't store it". */
-  public encryptOrNull(text: string): string | null {
-    return this.accountKeyMissing() ? null : this.encrypt(text);
+  /**
+   * For everything that is stored: encrypted, or an error. Never plain text because something went wrong.
+   * Text comes back as it is only for a guest whose phone key isn't there: it stays in the phone's encrypted
+   * database, and is encrypted before anything is ever sent (database/outgoingSeal.ts).
+   */
+  public seal<T extends string | null | undefined>(text: T): T {
+    if (typeof text !== 'string') return text;
+    const sealed = this.encrypt(text);
+    if (sealed !== null) return sealed as T;
+    if (this.encryptedAccount() !== null) throw new Error(ACCOUNT_KEY_MISSING);
+    return text;
   }
 
-  /** null = no key at all (guest). Throws when an account's key is missing: callers fall back to plain text. */
+  /** encrypt(), for places where "no" already means "don't store it". Never throws. */
+  public encryptOrNull(text: string): string | null {
+    try { return this.accountKeyMissing() ? null : this.encrypt(text); } catch { return null; }
+  }
+
+  /**
+   * null = there is no key at all (guest, before the phone's key is read). Everything else throws: an account's
+   * key that is missing right now, or encryption that fails (tried twice). What is stored: use seal().
+   */
   public encrypt(text: string): string | null {
     this.assertCanWrite();
-    // if (!this.isReady || !this.key) return null;
+    if (typeof text !== 'string') return null;
     const encryptionKey = this.key || this.getGuestFallbackKey();
     if (!encryptionKey) return null;
-
-    try {
-      const iv      = QuickCrypto.randomBytes(IV_LENGTH);
-      const cipher  = QuickCrypto.createCipheriv(ALGORITHM, encryptionKey, iv);
-      let encrypted = cipher.update(text, 'utf8', 'base64');
-      encrypted    += cipher.final('base64');
-      const authTag = cipher.getAuthTag().toString('base64');
-      return `${iv.toString('base64')}:${authTag}:${encrypted}`;
-    } catch (error) {
-      return null;
-    }
+    return this.sealWith(encryptionKey, text);
   }
+
+  private sealWith(key: Buffer, text: string): string {
+    let why: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const iv      = QuickCrypto.randomBytes(IV_LENGTH);
+        const cipher  = QuickCrypto.createCipheriv(ALGORITHM, key, iv);
+        let encrypted = cipher.update(text, 'utf8', 'base64');
+        encrypted    += cipher.final('base64');
+        const authTag = cipher.getAuthTag().toString('base64');
+        const bundle  = `${iv.toString('base64')}:${authTag}:${encrypted}`;
+        if (!looksLikeEncryptedBundle(bundle)) throw new Error('unexpected result');
+        return bundle;
+      } catch (error) { why = error; }
+    }
+    console.error('🛑 [Encryption] text could not be encrypted, nothing is stored:', (why as any)?.message);
+    throw new Error(ENCRYPTION_FAILED);
+  }
+
+  private openWith(key: Buffer | null, bundle: string): string | null {
+    if (!key) return null;
+    try {
+      const [iv, tag, content] = bundle.split(':');
+      const decipher = QuickCrypto.createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(tag, 'base64'));
+      return (decipher.update(content, 'base64', 'utf8') as string) + (decipher.final('utf8') as string);
+    } catch { return null; }
+  }
+
+  /** For the last check before an upload (database/outgoingSeal.ts): the account's key only, never the phone's. */
+  public readonly outgoingKeys = {
+    hasAccountKey: () => !!this.key && this.isReady,
+    sealForAccount: (text: string): string => {
+      if (!this.key || !this.isReady) throw new Error(ACCOUNT_KEY_MISSING);
+      return this.sealWith(this.key, text);
+    },
+    openWithAccount: (bundle: string) => this.openWith(this.key, bundle),
+    openWithPhone: (bundle: string) => this.openWith(this.getGuestFallbackKey(), bundle),
+  };
 
   // public decrypt(encryptedBundle: string): string {
   //   if (!this.isReady || !this.key) return '🔒 Locked';
@@ -1648,6 +1699,18 @@ public async resetDevice(): Promise<void> {
     return '🚫 Unreadable';
   }
 
+  /**
+   * decrypt() for everything a screen shows. Never ask `ready` before reading: it means "the account's key is here",
+   * and a guest has none – what a guest wrote is encrypted with the phone's key, which decrypt() tries too.
+   * Words that only happen to have two colons ("Water: 8:00") are words. While the account's key isn't here, a text the
+   * phone's key doesn't open is waiting for it ("Locked"), not broken ("Unreadable").
+   */
+  public decryptForScreen(text: string): string {
+    if (!text.startsWith('WLC1~') && !looksLikeEncryptedBundle(text)) return text;
+    const words = this.decrypt(text);
+    return words === '🚫 Unreadable' && !this.isReady ? '🔒 Locked' : words;
+  }
+
   // ─── File encryption (REWRITTEN) ──────────────────────────────────────────
   //
   // What changed vs the old implementation:
@@ -1687,7 +1750,15 @@ public async resetDevice(): Promise<void> {
    * @param sourceUri  File URI of the plaintext media (e.g. from the image picker).
    * @returns          { path, iv, tag } on success, null on any failure.
    */
-  public async encryptFile(
+  public async encryptFile(sourceUri: string): Promise<{ path: string; iv: string; tag: string; encrypted_dek: string; dek_iv: string; dek_tag: string } | null> {
+    const first = await this.encryptFileOnce(sourceUri);
+    if (first) return first;
+    // The file is still there (nothing is deleted before it is encrypted): one more try.
+    try { if (!fs.existsSync(sourceUri.replace('file://', ''))) return null; } catch { return null; }
+    return this.encryptFileOnce(sourceUri);
+  }
+
+  private async encryptFileOnce(
     sourceUri: string, 
   ): Promise<{ path: string; iv: string; tag: string; encrypted_dek: string; dek_iv: string; dek_tag: string } | null> {
     // if (!this.isReady || !this.key) return null;

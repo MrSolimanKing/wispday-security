@@ -33,7 +33,7 @@ intentionally excluded — they are not needed to verify how data is protected.
 > file line for line. Every other file is published in full, as it ships,
 > including `EncryptionMiddleware.ts`, the cryptographic core.
 >
-> **Matches:** WispDay 1.7.0 (iOS), December 2026. See
+> **Matches:** WispDay 1.7.1 (iOS), December 2026. See
 > [Security updates](#security-updates) for what changed in each release.
 >
 > **Not published:** the native (Swift) media code — the image decryptor, the
@@ -49,6 +49,7 @@ Each release has the number of the WispDay iOS version it matches. Pick the one 
 
 | Release | WispDay | Security notes |
 | --- | --- | --- |
+| [v1.7.1](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.7.1) | 1.7.1, December 2026 | One advisory: habit, goal and collection text sent once without end-to-end encryption at sign-up |
 | [v1.7.0](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.7.0) | 1.7.0, December 2026 | Two advisories: saves without the key (1.7.0), sign-out in Maximum Security (1.6.0) |
 | [v1.5.0](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.5.0) | 1.5.0, December 2026 | Locked Collections, Share as Link, spec and test vectors |
 | [v1.0.1](https://github.com/MrSolimanKing/wispday-security/releases/tag/v1.0.1) | 1.0.1, November 2026 | One advisory: readable copy of the recovery phrase in Maximum Security |
@@ -162,6 +163,13 @@ code but is not a separately user-selectable mode.
 | `providers/AuthProvider.tsx` | Login / logout / unlock — where the session lifecycle triggers key operations and local data is cleared. (Excerpt.) |
 | `routing/Router.tsx` | Cold-start lock decision and fail-safe database init. (Excerpt.) |
 | `native-modules/WispdayEncryptedImageView.tsx` | JS bridge to the native image decryptor. Resolves/unwraps the per-file DEK and hands it to native; does no decryption itself. |
+| `database/outgoingSeal.ts` | The last check before every upload: a private field that is not encrypted with the account's key is encrypted, or the change is held back. Lists every private field. |
+| `database/ServerConnector.ts` | Sends the queued changes; calls the check above for each one. |
+| `utils/decryptErrorText.ts` | The texts shown when something cannot be decrypted, so they are never saved or sent over the real words. |
+| `utils/encryptionSetupGuard.ts` | Strict test whether a value is really an encrypted bundle, and the sign-up step for one field. |
+| `saving/safeInserts.ts` | Keeps new entries, replies and edits in encrypted storage until the database has them (app side: `saving/entrySafety.ts`). |
+| `security/quietReminders.ts` | Goal reminders without the goal's name in Maximum Security. |
+| `security/readableLeftovers.ts` | Finds and removes readable copies left by an export or an interrupted share. |
 | `app-lock/passcodeUtils.ts` | App Lock passcode hashing (PBKDF2, upgrade from the old format) and the recovery code (CSPRNG). |
 | `backup/password.ts` | Password protection for backups: PBKDF2-SHA256 → AES-256-GCM, per-file. |
 | `migration/MigrateLocalDataToEncrypted.ts` | Guest → account: re-encrypts guest entries with the user's master key and re-wraps every media DEK (in entries and in the upload queue), in one database transaction. |
@@ -203,10 +211,10 @@ Following a single entry through the published code:
 
 1. **Write.** The user saves an entry. In `ItemsContext.tsx → addItem`, the
    sensitive fields (content, notes, categories) are passed through
-   `encryptionService.encrypt()` **before** the row is written; the exact
-   expressions are in the excerpt. If the account's key isn't in memory, the save
-   waits for it and stops if it doesn't come; nothing is stored readable instead
-   (since 1.7.0). Non-content metadata (timestamp, mood,
+   `encryptionService.seal()` **before** the row is written; the exact
+   expressions are in the excerpt. It encrypts or throws: without the key, or if
+   encrypting fails, the save waits or stops, and nothing is stored readable instead
+   (since 1.7.1). Non-content metadata (timestamp, mood,
    starred) is stored in clear so the app can sort and filter without a key.
 
 2. **At rest.** The row lands in a SQLCipher-encrypted database opened in
@@ -221,7 +229,9 @@ Following a single entry through the published code:
    plus the wrapped-DEK fields are queued for upload. The plaintext file is
    never uploaded.
 
-4. **To the server.** Sync sends the encrypted row and the encrypted media. The
+4. **To the server.** Before every upload, `database/outgoingSeal.ts` checks each private
+   field once more and encrypts what isn't yet encrypted with the account's key.
+   Sync sends the encrypted row and the encrypted media. The
    server receives ciphertext and a wrapped DEK it cannot unwrap.
 
 5. **Read back.** On display, `ItemsContext.tsx → safeDecrypt` runs the
@@ -347,6 +357,16 @@ Maximum Security exists for.
 
 Full details, including the security advisories, are in
 [CHANGELOG.md](CHANGELOG.md).
+
+### December 2026 (1.7.1)
+
+- **Guests who signed up (advisory).** Habits, goals and collections made before signing up were sent
+  once without end-to-end encryption. Now a separate check right before every upload
+  (`database/outgoingSeal.ts`) encrypts any private field that isn't, or holds the change back.
+- **Encrypts or stops.** If encrypting fails, nothing is stored readable instead (`seal()`).
+- **App Lock** setup sends nothing to the server; a forgotten passcode can be replaced with the 12 words, checked on the phone.
+- **Readable copies** left by an export or an interrupted share are removed.
+- **Goal reminders** don't show the goal's name in Maximum Security.
 
 ### December 2026 (1.7.0)
 

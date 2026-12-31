@@ -114,27 +114,25 @@ interface EncryptedUploadEntry {
  * sorting/filtering is intentionally left in clear (it is not entry content).
  */
 export async function addItem(item: PlainItemInput): Promise<void> {
-  // Sensitive text fields go through encrypt() before the row is persisted.
-  // These are the app's actual expressions: encrypt() returns the
-  // `iv:tag:ciphertext` bundle. It returns null only where there is no account
-  // key at all (guests, or before encryption is set up), and the field is then
-  // stored as it is, inside the SQLCipher database.
+  // Sensitive text fields go through seal() before the row is persisted. These are
+  // the app's actual expressions. seal() returns the `iv:tag:ciphertext` bundle or
+  // THROWS: if the key isn't there, or if encrypting itself fails (tried twice), the
+  // save stops and the text stays in the editor and its draft. There is no fallback
+  // to the plain text (since 1.7.1).
   //
-  // For a signed-in account whose key isn't in memory at that moment, encrypt()
-  // THROWS (since 1.7.0), so the fallback can't be reached: the save waits for
-  // the key first, and stops if it doesn't come. The text stays in the editor.
+  // One case returns the text as it is: a guest (no account, nothing is sent) whose
+  // phone key isn't loaded. It stays inside the SQLCipher database, and is encrypted
+  // with the account key before anything is ever sent: database/outgoingSeal.ts.
   if (encryptionService.accountKeyMissing() && !(await encryptionService.waitForWriteKey(10_000))) {
     throw new Error('ACCOUNT_KEY_MISSING');
   }
 
-  const encryptedContent = encryptionService.encrypt(item.content) || item.content;
+  const encryptedContent = item.content ? encryptionService.seal(item.content) : '';
 
-  const encryptedNotes = item.notes
-    ? encryptionService.encrypt(item.notes) || item.notes
-    : null;
+  const encryptedNotes = item.notes ? encryptionService.seal(item.notes) : '';
 
   const encryptedCategories = item.categories && item.categories.length > 0
-    ? encryptionService.encrypt(JSON.stringify(item.categories)) || JSON.stringify(item.categories)
+    ? encryptionService.seal(JSON.stringify(item.categories))
     : null;
 
   // The row written to the database: ciphertext in the text columns, plain

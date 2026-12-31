@@ -60,6 +60,7 @@ async function deleteAccountDbFiles(): Promise<number> {
 }
 
 function clearStores() {
+  try { require('../saving/entrySafety').safeInserts.clear(); } catch {}
   try { createMMKV({ id: 'upload-queue-storage' }).clearAll(); } catch {}
   try { require('../drawing/inkRatio').clearInkRatios(); } catch {}
   try { createMMKV({ id: 'sync_state' }).remove('has_ever_synced'); } catch {}
@@ -110,6 +111,9 @@ export async function wipeLocalUserData(): Promise<boolean> {
   // 1.5.0: the fast database keys belong to these files (the mirror is deleted and re-created with
   // a new salt): drop them; they are re-derived later in Standard mode. Never the real keys.
   try { await deleteFastKeys(); } catch {}
+
+  // New entries still on their way into the database: they stop here, or they would land in the emptied one.
+  try { require('../saving/entrySafety').safeInserts.clear(); } catch {}
 
   // 1. Nothing writes the mirror any more; let a running fill finish.
   try { mirrorDb.suspend(); } catch {}

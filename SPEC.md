@@ -1,6 +1,6 @@
 # WispDay Security Specification
 
-**Version:** app 1.7.0 (iOS), December 2026 · **Status:** describes shipped behaviour
+**Version:** app 1.7.1 (iOS), December 2026 · **Status:** describes shipped behaviour
 
 This is the short, complete description of how WispDay protects a diary. The code in
 this repository implements it, the vectors in [`test-vectors/`](test-vectors/) prove the
@@ -84,6 +84,10 @@ Maximum Security off; the account key and the 12 words are never written to stan
 moment of saving, the app waits for it, and stops the save if it doesn't come. `encrypt()` throws instead of
 letting anything be stored readable, and a file key is never wrapped with the device's guest key instead.
 
+**Checked again before every upload (since 1.7.1):** `database/outgoingSeal.ts` looks at each queued change right before it is
+sent. A private field that isn't encrypted with the account's key is encrypted then; without the key nothing is sent and the
+change stays queued. An error text such as "Locked" is never sent over the real words. The private fields are listed in that file.
+
 **On reinstall:** iOS keeps Keychain items after an app is deleted, so WispDay detects a reinstall and deletes every stale key before anything opens
 (`utils/FreshInstallGuard.ts`).
 
@@ -96,7 +100,7 @@ letting anything be stored readable, and a file key is never wrapped with the de
 | Entry text, notes, tags, voice transcripts | The account email, IP addresses and when the account syncs |
 | Photos, videos, Live Photos, voice memos, audio, drawings, PDFs, file names; what's on a card; words read from handwriting | Entry dates and times, starred flag, mood number and intensity, font choice |
 | Places (location is encrypted) | Weather on an entry (sky and temperature only, never a position) |
-| Habit and goal names, descriptions, "why", milestone titles, daily habit notes | Habit icon, colour, schedule, reminder times and completion dates; goal status, deadlines, progress, priority and tags |
+| Habit and goal names, descriptions, "why", milestone titles, daily habit notes | Habit icon, colour, unit (such as "ml"), category, schedule, reminder times and completion dates; goal category, status, deadlines, progress, priority and tags |
 | Collection names and descriptions; anything in a Locked Collection | Collection icon and colour; which entries belong to which collection |
 | Shared entries (the key stays after `#`, which browsers never send) | That a share exists, its expiry and view count |
 | The 12 words, the master key, any key | Media type (also that something is a card or a Live Photo, but not which kind of card), size, dimensions, duration, page count and file ending; where in the entry a photo stands (paragraph and character number); the wrapped (useless) file keys; the verifier |

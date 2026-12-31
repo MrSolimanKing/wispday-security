@@ -24,6 +24,8 @@ interface NativeEncryptedImageProps {
   instant?: boolean;
   /** Start with the picture another view on screen already shows of this file (native, nothing kept). */
   reuseShown?: boolean;
+  /** A small, blurred copy (made natively). */
+  softCopy?: boolean;
   style?: ViewStyle;
   onLoad?: (event: any) => void; 
 }
@@ -39,15 +41,17 @@ function hexToBase64(hex: string): string {
 }
 
 const NO_MARKS: number[] = [];
+/** Pictures that aren't encrypted (just picked, the welcome entry): React Native's own blur, also part of the picture. */
+export const SOFT_RADIUS = 28;
 
-export const EncryptedImage = memo(({ img, style, resizeMode = 'cover', onLoad, trimInk = false, instant = false, reuseShown = false }: { img: any, style?: any, resizeMode?: 'cover' | 'contain', onLoad?: () => void; /** Drawings: trimmed to the ink; its shape is remembered (src/drawing/inkRatio.ts). */ trimInk?: boolean; /** No fade-in (the viewer opens with the picture ready). */ instant?: boolean; /** Opened from a card or tile that shows this picture: there from the first frame, sharper a moment later. Never where the view is captured as an image. */ reuseShown?: boolean }) => {
+export const EncryptedImage = memo(({ img, style, resizeMode = 'cover', onLoad, trimInk = false, instant = false, reuseShown = false, soft = false }: { img: any, style?: any, resizeMode?: 'cover' | 'contain', onLoad?: () => void; /** Drawings: trimmed to the ink; its shape is remembered (src/drawing/inkRatio.ts). */ trimInk?: boolean; /** No fade-in (the viewer opens with the picture ready). */ instant?: boolean; /** The soft copy beside a tall photo (SoftSides). */ soft?: boolean; /** Opened from a card or tile that shows this picture: there from the first frame, sharper a moment later. Never where the view is captured as an image. */ reuseShown?: boolean }) => {
   const rawUri = img?.thumbnail || img?.uri || null;
   // The app sets the colour scheme (Router), so this is the same light / dark as src/drawing/paper.ts.
   const scheme = useColorScheme();
   const isDrawing = isDrawingMedia(img);
   const trim = trimInk && isDrawing;
   // Older entries: the photo's size isn't stored; its shape is known once it is drawn.
-  const learnSize = !isDrawing && !!img?.id && !hasStoredSize(img);
+  const learnSize = !isDrawing && !soft && !!img?.id && !hasStoredSize(img);
   const handleLoad = (e: any) => {
     const ratio = trim ? e?.nativeEvent?.inkRatio : undefined;
     if (ratio) setInkRatio(img, ratio);
@@ -112,7 +116,7 @@ export const EncryptedImage = memo(({ img, style, resizeMode = 'cover', onLoad, 
 
   // The welcome entry's photos come with the app (src/welcome/welcomeSample.ts): nothing to decrypt.
   if (img?.sample === true && rawUri && !img?.encryptionIv) {
-    return <Image source={{ uri: rawUri }} style={style ?? StyleSheet.absoluteFill} resizeMode={resizeMode} fadeDuration={0} onLoad={() => onLoad?.()} />;
+    return <Image source={{ uri: rawUri }} style={style ?? StyleSheet.absoluteFill} resizeMode={resizeMode} fadeDuration={0} blurRadius={soft ? SOFT_RADIUS : undefined} onLoad={() => onLoad?.()} />;
   }
 
   if (!rawUri || !decryptionKeyBase64 || !img?.encryptionIv || !img?.encryptionTag) {
@@ -133,6 +137,7 @@ export const EncryptedImage = memo(({ img, style, resizeMode = 'cover', onLoad, 
       resizeMode={resizeMode}
       {...(instant ? { instant: true } : null)}
       {...(reuseShown ? { reuseShown: true } : null)}
+      {...(soft ? { softCopy: true } : null)}
       {...(isDrawing ? { drawingPaper: scheme === 'dark' ? 'dark' as const : 'light' as const, trimToInk: trim, highlightRects: img?.searchMarks ?? NO_MARKS } : null)}
       onLoad={trim || learnSize ? handleLoad : onLoad} 
     />

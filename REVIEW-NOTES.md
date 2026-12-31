@@ -38,13 +38,21 @@ key, which is zero-filled on lock. The search mirror, which does hold decrypted 
 closed and its key evicted on lock (immediately in Maximum Security). See
 `hooks/useAppLockLifecycle.ts` and `database/SharedMirrorConnection.ts`.
 
-### `encrypt(x) || x` looks like it could store plain text. Can it?
+### Can a failed encryption end up as plain text in the database or on the server?
 
-Not for a signed-in account, since 1.7.0. `encrypt()` returns null only where there is no account key at
-all (guests, or before encryption is set up); their text stays in the SQLCipher database. If an account's key
-isn't in memory, `encrypt()` throws and the save waits or stops (`accountKeyMissing`,
-`waitForWriteKey`). One exception on purpose: if the Keychain clearly answers that it holds no master key for the
-account, the app doesn't block writing. Up to 1.6.0 there was a real gap here: see the advisory in [CHANGELOG.md](CHANGELOG.md).
+Not since 1.7.1. Everything that is stored goes through `seal()` (`middleware/EncryptionMiddleware.ts`): it returns
+ciphertext or throws. A missing key makes the save wait, encryption that fails is tried twice, and then the save stops.
+The words stay in the editor and its draft.
+
+Before every upload there is a second, independent check (`database/outgoingSeal.ts`): each private field must be
+encrypted with the account's key. Plain text is encrypted there; without a key nothing is sent and the change waits.
+
+Up to 1.7.0 this page said that `encrypt()` returns null only where there is no key. That was wrong: it also returned
+null when encrypting itself failed, and the caller then stored the plain text. See the advisory in
+[CHANGELOG.md](CHANGELOG.md).
+
+What stays plain on purpose: a guest's habits, goals and collection names, on the phone only, inside the SQLCipher
+database. They are encrypted when the guest signs up, and again checked before they are sent.
 
 ### After signing out in Maximum Security, the Face ID item stays. Isn't that a problem?
 

@@ -39,7 +39,7 @@ export const isEncryptedLocation = (s?: string | null): boolean => !!s && ENC_RE
 export function encodeLocation(loc: EntryLocation | null | undefined): string | null {
   if (!loc) return null;
   const json = JSON.stringify({ ...loc, v: 1 });
-  return encryptionService.encrypt(json) ?? json;
+  return encryptionService.seal(json);
 }
 
 /** For reading. Accepts ciphertext or plain JSON (guest). Never throws. */
@@ -67,7 +67,7 @@ export function decodeLocation(raw?: string | null): EntryLocation | null {
 export function reencryptLocation(raw?: string | null): string | undefined {
   const loc = decodeLocation(raw);
   if (!loc) return undefined;
-  return encryptionService.encrypt(JSON.stringify(loc)) ?? undefined;
+  return encryptionService.encryptOrNull(JSON.stringify(loc)) ?? undefined;
 }
 
 const uniqueParts = (parts: (string | undefined)[]) => {
